@@ -216,7 +216,7 @@ def render(root):
             diff = round(o - prev_o, 1)
             d = (f'<span class="up">&#9650; +{diff}</span>' if diff > 0
                  else f'<span class="down">&#9660; {diff}</span>' if diff < 0
-                 else '<span class="flat">&mdash;</span>')
+                 else '<span class="flat">=</span>')
         prev_o = o
         # loop-back: this phase's canonical position is EARLIER than the previous one
         # (the workflow is a loop; a downstream finding sent us back upstream).
@@ -232,7 +232,7 @@ def render(root):
                f'<span class="ev-phase">{html.escape(e.get("phase", "?"))}{badge}</span>'
                f'<span class="ev-score">{o}/10 {d}</span></div>'
                f'<div class="ev-sum">{html.escape(e.get("summary", ""))}</div></div></li>')
-    tl = tl or '<li class="note">no phases recorded yet &mdash; run scripts/scorecard.py</li>'
+    tl = tl or '<li class="note">no phases recorded yet: run scripts/scorecard.py</li>'
 
     gate_kpi, gate_html = gates_card(root)
     spark = sparkline(overalls)
@@ -311,7 +311,7 @@ ul{{margin:8px 0 0;padding-left:18px}} li{{margin:4px 0}}
 <div class="card"><h2>Scorecard</h2><table>{rows or '<tr><td class="note">run scripts/scorecard.py to populate</td></tr>'}</table>
 <div class="trendrow">{spark}<span class="trend">Trend: {trend}</span></div></div>
 
-<div class="card"><h2>Gates &mdash; last run</h2>{gate_html}</div>
+<div class="card"><h2>Gates: last run</h2>{gate_html}</div>
 
 <div class="card"><h2>Timeline</h2><ul class="timeline">{tl}</ul></div>
 

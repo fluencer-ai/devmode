@@ -12,7 +12,9 @@
   earlier, keeps any other hook the project has, and never touches an invalid
   or project-owned file (it warns instead).
 - New flag **`--no-session-hook`** to opt out, remembered in
-  `.devmode/session-hook` across updates.
+  `.devmode/session-hook` across updates. It holds with `--with-guardrails`
+  too: install and update then wire the gates but no SessionStart, on Claude
+  and on Codex, and the install summary says `memory hook: off`.
 - The project `CLAUDE.md` and `AGENTS.md` templates gain a **Memory** section:
   prime at the start, record preferences, decisions and corrections as they
   come up, and before closing a conversation that settled something, record one
@@ -39,12 +41,24 @@ in devmode's words (MIT; credit in `ATTRIBUTION.md`):
   five-step "how sure are you" ladder.
 - `systematic-debugging`: ask whether the triggering state should exist; propose
   a cheap always-on signal.
-- `documentation`: a default of almost no comments, with an explicit keep-list.
+- `documentation`: a default of almost no comments, with an explicit keep-list
+  (a test's acceptance-criterion tag is on it).
 - `improve-codebase-architecture`: the codebase is a garden (delete the old
   way; one supported way), directory boundaries enforced by an import lint.
-- `minimal-code` (subtract before you add), `subagent-driven-development`
+- `minimal-code` (subtract before you add, inside the code the change
+  touches), `subagent-driven-development`
   (build the lever before the fleet), `verification-before-completion` and
-  `code-review` (proof artifacts; suspect the observation before the system).
+  `code-review` (proof artifacts, written once in
+  `verification-before-completion`; suspect the observation before the
+  system).
+
+### Fixes
+
+- The em dash audit skips files git ignores (a stale local
+  `devmode-dashboard.html` failed it in the base checkout) and also catches the
+  HTML entity spellings of an em dash.
+- The generated dashboard no longer writes an em dash (flat trend, empty
+  timeline, gates card).
 
 ## 2.0.0 (2026-11-20): lean by default
 
