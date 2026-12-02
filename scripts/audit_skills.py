@@ -479,19 +479,37 @@ def audit_provenance() -> list[str]:
 
 
 EM_DASH = "\u2014"
+# HTML spellings that render as one: a generated page is held to the same rule.
+# (Spelled in pieces so this file does not trip its own check.)
+EM_DASH_FORMS = (EM_DASH, "&" + "mdash;", "&" + "#8212;", "&" + "#x2014;")
 TEXT_EXT = (".md", ".py", ".sh", ".toml", ".json", ".yaml", ".yml", ".txt", ".html")
 
 
 def em_dash_lines(rel: str, text: str) -> list[str]:
     """`rel:line` for every line of `text` holding an em dash (pure)."""
     return [f"{rel}:{n}: em dash (use a colon, comma, semicolon or parentheses)"
-            for n, line in enumerate(text.splitlines(), 1) if EM_DASH in line]
+            for n, line in enumerate(text.splitlines(), 1)
+            if any(form in line for form in EM_DASH_FORMS)]
+
+
+def git_ignored(root: str) -> set[str]:
+    """Paths (relative to `root`) of files git ignores: local artifacts such as a
+    generated dashboard, not part of the pack. Empty outside a git checkout."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "-C", root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+            capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return set()
+    return {p for p in out.split("\0") if p}
 
 
 def audit_em_dash() -> list[str]:
     """Fail if any text file in the pack carries an em dash (house style)."""
     errors: list[str] = []
     scanned = 0
+    ignored = git_ignored(ROOT)
     for dp, dn, fns in os.walk(ROOT):
         dn[:] = [d for d in dn if d not in (".git", "workspaces", "node_modules")
                  and not (d == "worktrees" and dp.endswith(".claude"))]
@@ -499,6 +517,8 @@ def audit_em_dash() -> list[str]:
             if not (f.endswith(TEXT_EXT) or f in ("setup", ".gitignore")):
                 continue
             mf = os.path.join(dp, f)
+            if os.path.relpath(mf, ROOT) in ignored:
+                continue
             try:
                 text = open(mf, encoding="utf-8").read()
             except (UnicodeDecodeError, OSError):
