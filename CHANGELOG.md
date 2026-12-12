@@ -10,8 +10,8 @@
   lists. A project's own build or deploy script (say `./build.sh`) can now block
   the end of a turn until a check runs after it. The installer never writes the
   file; an unreadable file or an invalid regex is skipped.
-- The built-in lists drop `cli.js` and `novoselo`, which named one project's
-  CLI. A project that relied on them lists them in its own `verify-gate.json`.
+- The built-in lists drop two project-specific commands; a project that needs
+  them lists them in its own `verify-gate.json`.
 
 ## Unreleased (2026-11-26)
 
