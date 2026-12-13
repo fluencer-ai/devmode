@@ -2,10 +2,15 @@
 
 Run:  python3 -m unittest test_audit_skills   (from the scripts/ directory)
 """
+import json
+import os
+import subprocess
+import tempfile
 import unittest
 
 from audit_skills import (count_drift, collect_subcounts, subcount_conflicts,
-                          PROVENANCE_RE, em_dash_lines)
+                          PROVENANCE_RE, em_dash_lines, git_ignored)
+import dashboard
 
 
 def drift(text, skills=41, agents=8, rel="DOC.md"):
@@ -145,6 +150,41 @@ class EmDashTest(unittest.TestCase):
 
     def test_escaped_form_in_code_is_allowed(self):
         self.assertEqual(em_dash_lines("x.py", 'RE = r"(?:\\u2014|:)"'), [])
+
+    def test_html_entity_forms_are_flagged(self):
+        """The HTML entity renders as an em dash: same rule as the character."""
+        mdash, numeric = "&" + "mdash;", "&" + "#8212;"
+        errs = em_dash_lines("page.html", f"<h2>Gates {mdash} last run</h2>\nok\n<p>a {numeric} b</p>")
+        self.assertEqual(["page.html:1", "page.html:3"], [e.split(": ")[0] for e in errs])
+
+
+class GitIgnoredTest(unittest.TestCase):
+    """The audit judges the pack, not local artifacts git ignores (a stale dashboard)."""
+
+    def test_lists_ignored_files_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(["git", "init", "-q", root], check=True)
+            for name, text in ((".gitignore", "out.html\n"), ("out.html", "x"), ("a.md", "y")):
+                with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            self.assertEqual({"out.html"}, git_ignored(root))
+
+    def test_outside_git_nothing_is_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(set(), git_ignored(root))
+
+
+class DashboardNoEmDashTest(unittest.TestCase):
+    def test_rendered_page_carries_no_em_dash(self):
+        scores = {c: {"score": 8, "note": "n"} for c in dashboard.CRITERIA}
+        history = [{"phase": "Align", "summary": "s", "scores": scores},
+                   {"phase": "Review", "summary": "s", "scores": scores}]  # flat trend
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as empty:
+            os.makedirs(os.path.join(root, ".devmode"))
+            with open(os.path.join(root, ".devmode", "scorecard.json"), "w", encoding="utf-8") as f:
+                json.dump(history, f)
+            for page in (dashboard.render(root), dashboard.render(empty)):
+                self.assertEqual([], em_dash_lines("devmode-dashboard.html", page))
 
 
 if __name__ == "__main__":
