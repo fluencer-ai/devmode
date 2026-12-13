@@ -430,6 +430,17 @@ out with `--no-session-hook`) and joins Codex with the gates:
 Conscious overrides exist (`VERIFY-OK: <reason>` / `DEVMODE-OK: <reason>`): the
 gates force the *decision* to skip to be explicit, never silent.
 
+The verify gate knows only generic risky actions (`docker build`, `docker compose
+up|restart|down`, `.env` writes). A project adds its own in
+`.devmode/verify-gate.json`, on top of the built-in lists:
+
+```json
+{"risky": ["\\./build\\.sh\\b"], "verify": ["\\btestar\\.sh\\b"]}
+```
+
+Both hosts read it (Claude Code and Codex). The installer never writes it, so it
+survives updates. An unreadable file or an invalid regex is skipped.
+
 Codex uses `.codex/hooks/codex_hooks.py` as an adapter over the same gates.
 Project-local Codex hooks run only after the project is trusted and the hook
 definitions are trusted in `/hooks`. One behavior differs by necessity: Codex has

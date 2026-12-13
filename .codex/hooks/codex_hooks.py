@@ -29,9 +29,7 @@ from typing import Any
 CRITERIA = ["correctness", "design", "testing", "safety", "clarity"]
 
 RISKY_RE = re.compile(
-    r"\bcli\.js\s+(rebuild|deploy|restart|start|update-model|update-ngrok|update-credentials)\b"
-    r"|\bnovoselo\s+(rebuild|deploy|restart|start|update-model|update-ngrok|update-credentials)\b"
-    r"|\bdocker\s+build\b"
+    r"\bdocker\s+build\b"
     r"|\bdocker\s+compose\s+build\b"
     r"|\bdocker\s+compose\s+(up|restart|down)\b",
     re.IGNORECASE,
@@ -42,13 +40,15 @@ VERIFY_RE = re.compile(
     r"|\bdocker\s+exec\b"
     r"|http_code"
     r"|\b(unittest|pytest|jest|vitest)\b"
-    r"|\bcli\.js\s+status\b"
     r"|\bdocker\s+ps\b"
     r"|/logs/.*\.log"
     r"|COMPLETED|All containers healthy|status\":\"success",
     re.IGNORECASE,
 )
 ENV_WRITE_RE = re.compile(r"(^|/)\.env(\.|$|\")")
+# A project may add its own patterns in .devmode/verify-gate.json:
+# {"risky": [regex, ...], "verify": [regex, ...]}. The installer never writes it.
+PROJECT_PATTERNS = os.path.join(".devmode", "verify-gate.json")
 VERIFY_OVERRIDE_RE = re.compile(r"VERIFY-OK:", re.IGNORECASE)
 DEVMODE_OVERRIDE_RE = re.compile(r"DEVMODE-OK:", re.IGNORECASE)
 FAILED_RESULT_RE = re.compile(
@@ -124,6 +124,36 @@ def _project_root(cwd: str) -> str:
     except Exception:
         pass
     return os.path.abspath(cwd or os.getcwd())
+
+
+def _project_patterns(root: str) -> tuple[list[str], list[str]]:
+    """Extra (risky, verify) regexes from the project's verify-gate.json.
+    Unreadable files and invalid regexes are skipped: the hook never breaks."""
+    try:
+        with open(os.path.join(root, PROJECT_PATTERNS), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except Exception:
+        return [], []
+    out = []
+    for key in ("risky", "verify"):
+        good = []
+        for pat in cfg.get(key) or [] if isinstance(cfg, dict) else []:
+            try:
+                re.compile(str(pat))
+                good.append(str(pat))
+            except re.error:
+                pass
+        out.append(good)
+    return out[0], out[1]
+
+
+def _load_project_patterns(root: str) -> None:
+    global RISKY_RE, VERIFY_RE
+    risky, verify = _project_patterns(root)
+    if risky:
+        RISKY_RE = re.compile("|".join([RISKY_RE.pattern] + risky), re.IGNORECASE)
+    if verify:
+        VERIFY_RE = re.compile("|".join([VERIFY_RE.pattern] + verify), re.IGNORECASE)
 
 
 def _state_path(data: dict[str, Any], root: str) -> str:
@@ -521,6 +551,7 @@ def main() -> int:
         return _allow()
     try:
         root = _project_root(str(data.get("cwd") or os.getcwd()))
+        _load_project_patterns(root)
         state_path = _state_path(data, root)
         event = str(data.get("hook_event_name") or "")
         if event == "SessionStart":

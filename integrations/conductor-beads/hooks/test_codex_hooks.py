@@ -114,6 +114,40 @@ class CodexHooksTest(unittest.TestCase):
         proc = self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"})
         self.assert_blocked(proc)
 
+    def write_project_patterns(self, cfg):
+        os.makedirs(os.path.join(self.dir, ".devmode"), exist_ok=True)
+        with open(os.path.join(self.dir, ".devmode", "verify-gate.json"), "w", encoding="utf-8") as fh:
+            fh.write(cfg if isinstance(cfg, str) else json.dumps(cfg))
+
+    def post_bash(self, command, response):
+        return self.run_hook({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                              "tool_input": {"command": command}, "tool_response": response})
+
+    def test_project_script_is_not_risky_by_default(self):
+        self.post_bash("./build.sh", {"exit_code": 0})
+        self.assert_allowed(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
+    def test_project_risky_pattern_blocks_stop(self):
+        self.write_project_patterns({"risky": [r"\./build\.sh\b"]})
+        self.post_bash("./build.sh", {"exit_code": 0})
+        self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
+    def test_project_verify_pattern_allows_stop(self):
+        self.write_project_patterns({"risky": [r"\./build\.sh\b"], "verify": [r"\btestar\.sh\b"]})
+        self.post_bash("./build.sh", {"exit_code": 0})
+        self.post_bash("./testar.sh", {"exit_code": 0})
+        self.assert_allowed(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "ok"}))
+
+    def test_bad_project_file_keeps_builtin_rules(self):
+        self.write_project_patterns("{not json")
+        self.post_bash("docker build -t app .", {"exit_code": 0})
+        self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
+    def test_invalid_regex_is_skipped_and_valid_one_applies(self):
+        self.write_project_patterns({"risky": ["(unclosed", r"\./build\.sh\b"]})
+        self.post_bash("./build.sh", {"exit_code": 0})
+        self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
     def test_verify_after_risky_allows_stop(self):
         self.run_hook(
             {

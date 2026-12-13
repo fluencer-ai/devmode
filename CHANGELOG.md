@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (2026-12-12)
+
+### Verify gate: project patterns
+
+- The verify gate (`verify_gate.py` and the Codex adapter `codex_hooks.py`) reads
+  optional **`.devmode/verify-gate.json`** from the project root:
+  `{"risky": [regex, ...], "verify": [regex, ...]}`, added to the built-in
+  lists. A project's own build or deploy script (say `./build.sh`) can now block
+  the end of a turn until a check runs after it. The installer never writes the
+  file; an unreadable file or an invalid regex is skipped.
+- The built-in lists drop two project-specific commands; a project that needs
+  them lists them in its own `verify-gate.json`.
+
 ## Unreleased (2026-11-26)
 
 ### Memory on by default

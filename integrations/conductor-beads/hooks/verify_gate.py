@@ -11,12 +11,17 @@ Protocol (Claude Code Stop hook):
 - Otherwise: exit 0 with no output (allow).
 - Never hard-fail: on any error, allow (exit 0); the gate must not break sessions.
 
+Per-project patterns: `.devmode/verify-gate.json` in the project root may add
+{"risky": [regex, ...], "verify": [regex, ...]} on top of the built-in lists (e.g. a
+project's own `./build.sh` that reinstalls an app). The installer never writes it.
+
 Override: if a verification genuinely doesn't apply, the assistant writes the literal
 marker  VERIFY-OK: <reason>  in its message; the gate then allows the stop.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 
@@ -24,8 +29,6 @@ import sys
 # before "done" (incl. restart/recreate: `docker compose restart` does NOT reload
 # .env, so a config change can silently not take effect in the running container).
 RISKY = [
-    r"\bcli\.js\s+(rebuild|deploy|restart|start|update-model|update-ngrok|update-credentials)\b",
-    r"\bnovoselo\s+(rebuild|deploy|restart|start|update-model|update-ngrok|update-credentials)\b",
     r"\bdocker\s+build\b",
     r"\bdocker\s+compose\s+build\b",
     r"\bdocker\s+compose\s+(up|restart|down)\b",
@@ -37,7 +40,6 @@ VERIFY = [
     r"\bdocker\s+exec\b",          # checked the running container (env/state) after restart
     r"http_code",                  # curl status check
     r"\b(unittest|pytest|jest|vitest)\b",
-    r"\bcli\.js\s+status\b",
     r"\bdocker\s+ps\b",
     r"/logs/.*\.log",              # read a container log to confirm
     r"COMPLETED|All containers healthy|status\":\"success",
@@ -46,11 +48,42 @@ ENV_WRITE = re.compile(r"(^|/)\.env(\.|$|\")")
 OVERRIDE = re.compile(r"VERIFY-OK:", re.IGNORECASE)
 RISKY_RE = re.compile("|".join(RISKY), re.IGNORECASE)
 VERIFY_RE = re.compile("|".join(VERIFY), re.IGNORECASE)
+PROJECT_PATTERNS = os.path.join(".devmode", "verify-gate.json")
 FAILED_RESULT_RE = re.compile(
     r"\b(?:exit(?:ed)?(?: with)?(?: code)?|returncode)\s*[:=]?\s*[1-9]\d*\b"
     r"|\b[1-9]\d*\s+failed\b|\bcommand failed\b",
     re.IGNORECASE,
 )
+
+
+def project_patterns(root: str) -> tuple[list[str], list[str]]:
+    """Extra (risky, verify) regexes from the project's verify-gate.json.
+    Unreadable files and invalid regexes are skipped: the gate never breaks."""
+    try:
+        with open(os.path.join(root, PROJECT_PATTERNS), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except Exception:
+        return [], []
+    out = []
+    for key in ("risky", "verify"):
+        good = []
+        for pat in cfg.get(key) or [] if isinstance(cfg, dict) else []:
+            try:
+                re.compile(str(pat))
+                good.append(str(pat))
+            except re.error:
+                pass
+        out.append(good)
+    return out[0], out[1]
+
+
+def load_project_patterns(root: str) -> None:
+    global RISKY_RE, VERIFY_RE
+    risky, verify = project_patterns(root)
+    if risky:
+        RISKY_RE = re.compile("|".join(RISKY + risky), re.IGNORECASE)
+    if verify:
+        VERIFY_RE = re.compile("|".join(VERIFY + verify), re.IGNORECASE)
 
 
 def allow():
@@ -70,6 +103,7 @@ def main() -> None:
     # Avoid infinite loop: if we already blocked once and the model continued, let it stop.
     if data.get("stop_hook_active"):
         allow()
+    load_project_patterns(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd())
     tpath = data.get("transcript_path")
     if not tpath:
         allow()

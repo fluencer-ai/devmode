@@ -62,8 +62,14 @@ class VerifyGateTest(unittest.TestCase):
             stdin["transcript_path"] = tpath
         if stdin_extra:
             stdin.update(stdin_extra)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
         return subprocess.run([sys.executable, HOOK], input=json.dumps(stdin),
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
+
+    def write_project_patterns(self, cfg):
+        os.makedirs(os.path.join(self.dir, ".devmode"), exist_ok=True)
+        with open(os.path.join(self.dir, ".devmode", "verify-gate.json"), "w", encoding="utf-8") as fh:
+            fh.write(cfg if isinstance(cfg, str) else json.dumps(cfg))
 
     def assertBlocked(self, proc):
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -84,8 +90,49 @@ class VerifyGateTest(unittest.TestCase):
         proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="docker compose up -d"))])
         self.assertBlocked(proc)
 
-    def test_cli_rebuild_without_verify_blocks(self):
-        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="node cli.js rebuild"))])
+    # --- per-project patterns: .devmode/verify-gate.json ---
+    def test_project_script_is_not_risky_by_default(self):
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="./build.sh"))],
+                             {"cwd": self.dir})
+        self.assertAllowed(proc)
+
+    def test_project_risky_pattern_blocks(self):
+        self.write_project_patterns({"risky": [r"\./build\.sh\b"]})
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="./build.sh"))],
+                             {"cwd": self.dir})
+        self.assertBlocked(proc)
+
+    def test_project_verify_pattern_allows_after_risky(self):
+        self.write_project_patterns({"risky": [r"\./build\.sh\b"], "verify": [r"\btestar\.sh\b"]})
+        proc = self.run_gate([
+            msg_entry("assistant", tool_use("Bash", "t1", command="./build.sh")),
+            msg_entry("user", tool_result("pronto", "t1")),
+            msg_entry("assistant", tool_use("Bash", "t2", command="./testar.sh")),
+            msg_entry("user", tool_result("FIM", "t2")),
+        ], {"cwd": self.dir})
+        self.assertAllowed(proc)
+
+    def test_project_dir_env_wins_over_cwd(self):
+        self.write_project_patterns({"risky": [r"\./build\.sh\b"]})
+        tpath = os.path.join(self.dir, "transcript.jsonl")
+        with open(tpath, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(msg_entry("assistant", tool_use("Bash", command="./build.sh"))) + "\n")
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.dir)
+        proc = subprocess.run([sys.executable, HOOK],
+                              input=json.dumps({"transcript_path": tpath, "cwd": tempfile.gettempdir()}),
+                              capture_output=True, text=True, env=env)
+        self.assertBlocked(proc)
+
+    def test_bad_project_file_keeps_builtin_rules(self):
+        self.write_project_patterns('{"risky": ["(unclosed", "\\./build\\.sh"]')
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="docker build -t app ."))],
+                             {"cwd": self.dir})
+        self.assertBlocked(proc)
+
+    def test_invalid_regex_is_skipped_and_valid_one_applies(self):
+        self.write_project_patterns({"risky": ["(unclosed", r"\./build\.sh\b"]})
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="./build.sh"))],
+                             {"cwd": self.dir})
         self.assertBlocked(proc)
 
     def test_env_write_without_verify_blocks(self):
