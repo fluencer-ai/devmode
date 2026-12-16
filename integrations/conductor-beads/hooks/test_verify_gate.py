@@ -240,6 +240,22 @@ class VerifyGateTest(unittest.TestCase):
         proc = self.run_gate(None)
         self.assertAllowed(proc)
 
+    def test_json_that_is_not_an_object_allows(self):
+        for raw in ("null", "[]", "3"):
+            with self.subTest(raw=raw):
+                proc = subprocess.run([sys.executable, HOOK], input=raw, capture_output=True, text=True)
+                self.assertAllowed(proc)
+
+    def test_odd_transcript_lines_do_not_hide_the_risky_action(self):
+        tpath = os.path.join(self.dir, "transcript.jsonl")
+        with open(tpath, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(msg_entry("assistant", tool_use("Bash", command="docker build -t app ."))) + "\n")
+            fh.write("null\n[1, 2]\n7\n" + json.dumps({"message": "plain"}) + "\n")
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        proc = subprocess.run([sys.executable, HOOK], input=json.dumps({"transcript_path": tpath}),
+                              capture_output=True, text=True, env=env)
+        self.assertBlocked(proc)
+
     def test_malformed_stdin_allows(self):
         proc = subprocess.run([sys.executable, HOOK], input="not json{",
                               capture_output=True, text=True)

@@ -148,6 +148,20 @@ class PhaseGateTest(unittest.TestCase):
                              stdin_extra={"stop_hook_active": True})
         self.assertAllowed(proc)
 
+    def test_json_that_is_not_an_object_allows(self):
+        for raw in ("null", "[]", "3"):
+            with self.subTest(raw=raw):
+                proc = subprocess.run([sys.executable, HOOK], input=raw, capture_output=True, text=True)
+                self.assertAllowed(proc)
+
+    def test_odd_transcript_lines_never_crash(self):
+        tpath = os.path.join(self.dir, "odd.jsonl")
+        with open(tpath, "w", encoding="utf-8") as fh:
+            fh.write("null\n[1, 2]\n7\n" + json.dumps({"message": "plain"}) + "\n")
+        proc = subprocess.run([sys.executable, HOOK], input=json.dumps({"transcript_path": tpath, "cwd": self.dir}),
+                              capture_output=True, text=True)
+        self.assertAllowed(proc)
+
     def test_malformed_stdin_allows(self):
         proc = subprocess.run([sys.executable, HOOK], input="not json{",
                               capture_output=True, text=True)

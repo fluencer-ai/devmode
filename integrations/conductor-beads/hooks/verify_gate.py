@@ -116,6 +116,8 @@ def main() -> None:
         data = json.load(sys.stdin)
     except Exception:
         allow()
+    if not isinstance(data, dict):
+        allow()
     # Avoid infinite loop: if we already blocked once and the model continued, let it stop.
     if data.get("stop_hook_active"):
         allow()
@@ -139,7 +141,11 @@ def main() -> None:
             e = json.loads(line)
         except Exception:
             continue
-        msg = e.get("message") or {}
+        if not isinstance(e, dict):
+            continue
+        msg = e.get("message")
+        if not isinstance(msg, dict):
+            msg = {}
         role = msg.get("role") or e.get("type")
         content = msg.get("content")
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content}] if content else []
