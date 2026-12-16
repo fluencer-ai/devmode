@@ -123,6 +123,22 @@ class GuardrailTest(unittest.TestCase):
         self.assertEqual(bash("cat $'." + "env'")[0], "ask")
         self.assertEqual(bash("echo $'a\\tb'")[0], "allow")
 
+    def test_a_bare_hex_escape_does_not_open_the_guard(self):
+        # `$'\x'` with no hex digit is legal bash (it prints `\x`); it must not
+        # crash the reader, since the hook fails open on a crash.
+        for esc in ("\\x", "\\u", "\\U", "\\xZ"):
+            for cmd in (f"echo $'{esc}' ; rm -rf /", f"rm -rf / $'{esc}'"):
+                self.assertEqual(bash(cmd)[0], "deny", cmd)
+            self.assertEqual(bash(f"rm -rf /etc $'{esc}'")[0], "ask")
+        self.assertEqual(bash("echo $'\\U' && cat ." + "env")[0], "ask")
+
+    def test_an_escaped_space_before_a_hash_does_not_start_a_comment(self):
+        # In bash `/tmp/a\ #b` is one word, `/tmp/a #b`; the `/` after it is a target.
+        self.assertEqual(bash("rm -rf /tmp/a\\ #b /")[0], "deny")
+        self.assertEqual(bash("rm -rf /tmp/a\\ #b ~")[0], "deny")
+        self.assertEqual(bash("rm -rf /tmp/a\\ #b /etc")[0], "ask")
+        self.assertEqual(bash("rm -rf /tmp/a\\\\ #b /")[0], "allow")  # `\\` then a real comment
+
     def test_code_heredoc_reading_a_secret_file_asks(self):
         for name in ("credentials.prod.json", "id_rsa.backup", "id_rsa"):
             self.assertEqual(bash(f"python3 - <<EOF\nopen('{name}').close()\nEOF")[0], "ask", name)

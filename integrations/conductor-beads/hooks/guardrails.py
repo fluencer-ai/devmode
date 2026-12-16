@@ -209,8 +209,8 @@ def _ansi_c(cmd: str) -> str:
     `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding."""
     def char(m):
         e = m.group(1)
-        if e[0] in "xuU":
-            return chr(min(int(e[1:], 16), 0x10FFFF))
+        if e[0] in "xuU":  # with no hex digit bash keeps `\x` as written
+            return chr(min(int(e[1:], 16), 0x10FFFF)) if len(e) > 1 else "\\" + e
         return chr(int(e, 8)) if e[0] in "01234567" else _ANSI_C_CHAR.get(e, e)
     return _ANSI_C.sub(lambda m: _shlex.quote(_ANSI_C_ESC.sub(char, m.group(1))), cmd)
 
@@ -253,18 +253,21 @@ def _rm_operands(toks):
 
 def _uncomment(seg: str) -> str:
     """`seg` without its shell comment: a `#` that starts a word, outside quotes and not escaped.
-    A `#` inside a word (`/tmp/a#b`) or inside quotes (`"#x"`) is literal."""
-    quote, i = None, 0
+    A `#` inside a word (`/tmp/a#b`, `/tmp/a\\ #b`) or inside quotes (`"#x"`) is literal."""
+    quote, i, word_start = None, 0, True
     while i < len(seg):
         c = seg[i]
         if c == "\\" and quote != "'":
-            i += 1  # the next character is literal
-        elif quote:
+            i += 2  # the next character is literal, even an escaped space
+            word_start = False
+            continue
+        if quote:
             quote = None if c == quote else quote
         elif c in "'\"":
             quote = c
-        elif c == "#" and (i == 0 or seg[i - 1] in " \t\r"):
+        elif c == "#" and word_start:
             return seg[:i]
+        word_start = quote is None and c in " \t\r"
         i += 1
     return seg
 
