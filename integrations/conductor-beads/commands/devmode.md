@@ -82,8 +82,8 @@ the `Stop` hook `verify_gate.py` *enforces* the last one):
    before you can name the cause. Don't guess-and-rebuild.
 2. **Risky op → backup first, then plan the check.** Before
    `rebuild`/`docker build`/`deploy`/`.env` changes: back up images + `.env`; never a
-   wide rebuild or sync flag you have not verified (`--full`, `--super-power`: a
-   wrong-direction sync). Say how you'll verify *before* you act.
+   wide rebuild or sync flag you have not verified (a wrong-direction sync can undo
+   work). Say how you'll verify *before* you act.
 3. **No "done" without fresh end-to-end evidence** (`verification-before-completion`).
    Run a real check (a job reaching `completed/`, tests passing, a container log /
    HTTP 200) and *show it*. The `Stop` hook blocks the turn otherwise. If a check
