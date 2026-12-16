@@ -42,8 +42,8 @@ Inside `devmode/` there are four kinds of piece:
 |------|---------|-----------|
 | **32 skills** | 17 *process* + 12 *domain* + 3 *meta* (`self-scorecard`, `discovery`, `goal-brief`), each hidden from the listing and read by path; v2 fused 11 more into sibling files | `skills/<name>/SKILL.md` + siblings, map in `references/skill-index.md` |
 | **8 agents** | Subagents that embody the roles in the process (including the review panel) | `.agents/*.md` |
-| **2 references** | Theoretical foundations and a diagnostic guide | `references/*.md` |
-| **templates + script** | Templates (PRD, glossary) + the pack auditor (`scripts/audit_skills.py`) | `skills/*/assets/`, `scripts/` |
+| **3 references** | Theoretical foundations, a diagnostic guide, and the generated skill index | `references/*.md` |
+| **templates + scripts** | Templates (PRD, glossary) + scripts: setup, memory, skill index, pack auditor, scorecard, dashboard, goal brief, beads doctor | `skills/*/assets/`, `scripts/` |
 
 And [`CLAUDE.md`](CLAUDE.md) ties it all together: it is the manifesto + the
 workflow table. Several skills were **adapted** from MIT projects: credits in
