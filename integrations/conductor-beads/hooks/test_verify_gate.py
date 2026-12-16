@@ -209,6 +209,18 @@ class VerifyGateTest(unittest.TestCase):
         ])
         self.assertBlocked(proc)
 
+    def test_project_pattern_with_inline_flag_is_used(self):
+        self.write_project_patterns({"risky": ["(?i)deploy\\.sh"]})
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="./DEPLOY.sh"))],
+                             stdin_extra={"cwd": self.dir})
+        self.assertBlocked(proc)
+
+    def test_empty_project_pattern_is_ignored(self):
+        self.write_project_patterns({"risky": ["", "   "]})
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="git status"))],
+                             stdin_extra={"cwd": self.dir})
+        self.assertAllowed(proc)
+
     # --- frictionless: no risky action at all ---
     def test_no_risky_action_allows(self):
         proc = self.run_gate([

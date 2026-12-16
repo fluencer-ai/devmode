@@ -47,8 +47,21 @@ VERIFY = [
 ]
 ENV_WRITE = re.compile(r"(^|/)\.env(\.|$|\")")
 OVERRIDE = re.compile(r"VERIFY-OK:", re.IGNORECASE)
-RISKY_RE = re.compile("|".join(RISKY), re.IGNORECASE)
-VERIFY_RE = re.compile("|".join(VERIFY), re.IGNORECASE)
+
+
+class AnyOf:
+    """Match if any pattern matches. Each pattern compiles on its own, so a
+    project pattern may carry its own inline flags such as (?i)."""
+
+    def __init__(self, patterns):
+        self.res = [re.compile(p, re.IGNORECASE) for p in patterns]
+
+    def search(self, text):
+        return any(r.search(text) for r in self.res)
+
+
+RISKY_RE = AnyOf(RISKY)
+VERIFY_RE = AnyOf(VERIFY)
 PROJECT_PATTERNS = os.path.join(".devmode", "verify-gate.json")
 FAILED_RESULT_RE = re.compile(
     r"\b(?:exit(?:ed)?(?: with)?(?: code)?|returncode)\s*[:=]?\s*[1-9]\d*\b"
@@ -69,8 +82,10 @@ def project_patterns(root: str) -> tuple[list[str], list[str]]:
     for key in ("risky", "verify"):
         good = []
         for pat in cfg.get(key) or [] if isinstance(cfg, dict) else []:
+            if not str(pat).strip():
+                continue  # an empty pattern would match every command
             try:
-                re.compile(str(pat))
+                re.compile(str(pat), re.IGNORECASE)
                 good.append(str(pat))
             except re.error:
                 pass
@@ -82,9 +97,9 @@ def load_project_patterns(root: str) -> None:
     global RISKY_RE, VERIFY_RE
     risky, verify = project_patterns(root)
     if risky:
-        RISKY_RE = re.compile("|".join(RISKY + risky), re.IGNORECASE)
+        RISKY_RE = AnyOf(RISKY + risky)
     if verify:
-        VERIFY_RE = re.compile("|".join(VERIFY + verify), re.IGNORECASE)
+        VERIFY_RE = AnyOf(VERIFY + verify)
 
 
 def allow():

@@ -138,8 +138,10 @@ def _project_patterns(root: str) -> tuple[list[str], list[str]]:
     for key in ("risky", "verify"):
         good = []
         for pat in cfg.get(key) or [] if isinstance(cfg, dict) else []:
+            if not str(pat).strip():
+                continue  # an empty pattern would match every command
             try:
-                re.compile(str(pat))
+                re.compile(str(pat), re.IGNORECASE)
                 good.append(str(pat))
             except re.error:
                 pass
@@ -151,9 +153,20 @@ def _load_project_patterns(root: str) -> None:
     global RISKY_RE, VERIFY_RE
     risky, verify = _project_patterns(root)
     if risky:
-        RISKY_RE = re.compile("|".join([RISKY_RE.pattern] + risky), re.IGNORECASE)
+        RISKY_RE = _AnyOf([RISKY_RE] + risky)
     if verify:
-        VERIFY_RE = re.compile("|".join([VERIFY_RE.pattern] + verify), re.IGNORECASE)
+        VERIFY_RE = _AnyOf([VERIFY_RE] + verify)
+
+
+class _AnyOf:
+    """Match if any pattern matches. Each one compiles on its own, so a project
+    pattern may carry its own inline flags such as (?i)."""
+
+    def __init__(self, patterns):
+        self.res = [p if hasattr(p, "search") else re.compile(p, re.IGNORECASE) for p in patterns]
+
+    def search(self, text):
+        return any(r.search(text) for r in self.res)
 
 
 def _state_path(data: dict[str, Any], root: str) -> str:

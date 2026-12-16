@@ -143,6 +143,16 @@ class CodexHooksTest(unittest.TestCase):
         self.post_bash("docker build -t app .", {"exit_code": 0})
         self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
 
+    def test_project_pattern_with_inline_flag_is_used(self):
+        self.write_project_patterns({"risky": [r"(?i)deploy\.sh"]})
+        self.post_bash("./DEPLOY.sh", {"exit_code": 0})
+        self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
+    def test_empty_project_pattern_is_ignored(self):
+        self.write_project_patterns({"risky": ["", "   "]})
+        self.post_bash("git status", {"exit_code": 0})
+        self.assert_allowed(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
     def test_invalid_regex_is_skipped_and_valid_one_applies(self):
         self.write_project_patterns({"risky": ["(unclosed", r"\./build\.sh\b"]})
         self.post_bash("./build.sh", {"exit_code": 0})
