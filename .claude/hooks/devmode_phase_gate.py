@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -88,6 +89,18 @@ def find_project(file_blobs, cwd):
             if os.path.isfile(os.path.join(c, ".devmode", "scorecard.json")):
                 return c
     return None
+
+
+def command_tokens(cmd: str) -> list:
+    """Split a Bash command into shell words, so the path regexes in
+    find_project see one path at a time, not 'echo hi && python3 /proj'.
+    Operators (&&, ;, |, >) split too; quotes keep a path with spaces whole."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return cmd.split()
 
 
 def inside_session(proj: str, cwd: str) -> bool:
@@ -165,7 +178,9 @@ def main() -> None:
             txt = b.get("text") if isinstance(b.get("text"), str) else ""
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
             if bt == "tool_use":
-                for v in (inp.get("file_path", ""), inp.get("command", "")):
+                cmd = inp.get("command", "")
+                words = command_tokens(cmd) if isinstance(cmd, str) else []
+                for v in [inp.get("file_path", "")] + words:
                     if isinstance(v, str) and (".devmode" in v or "devmode-dashboard" in v):
                         file_blobs.append(v)
                 if b.get("name") in ("Task", "Agent") and inp.get("subagent_type") == "devmode-orchestrator":

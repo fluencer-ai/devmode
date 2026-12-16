@@ -262,6 +262,34 @@ class PhaseGateTest(unittest.TestCase):
         self.assertAllowed(proc)
         self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")))
 
+    def ran(self, command):
+        """A turn whose only trace of the project is a Bash command."""
+        return [user("refresh it"),
+                assistant({"type": "tool_use", "name": "Bash", "input": {"command": command}})]
+
+    def run_from_outside(self, proj, command):
+        # cwd holds no .devmode and the project sits under CLAUDE_PROJECT_DIR,
+        # so only the path inside the Bash command can name the project.
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        self.env_extra = {"CLAUDE_PROJECT_DIR": self.dir}
+        return self.run_gate(self.ran(command), cwd=elsewhere)
+
+    def test_project_named_mid_command_in_bash_is_found(self):
+        proj = self.make_project("proj", self.WRITES_HTML)
+        proc = self.run_from_outside(
+            proj, f"echo hi && python3 {proj}/.devmode/dashboard.py {proj}")
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")),
+                        "the path token in the Bash command should locate the project")
+
+    def test_quoted_project_path_with_spaces_in_bash_is_found(self):
+        proj = self.make_project("my proj", self.WRITES_HTML)
+        proc = self.run_from_outside(proj, f'cat "{proj}/.devmode/scorecard.json"')
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")),
+                        "a quoted path with spaces should locate the project")
+
 
 if __name__ == "__main__":
     unittest.main()
