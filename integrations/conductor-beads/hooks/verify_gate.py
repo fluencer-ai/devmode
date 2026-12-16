@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """verify_gate.py: devmode Stop hook that blocks ending a turn after a risky action
-(rebuild / docker build / deploy / .env write) until a verification ran after it.
+(docker build, docker compose build/up/restart/down, a .env write, or a project
+pattern from .devmode/verify-gate.json) until a verification ran after it.
 
 This makes `verification-before-completion` ENFORCED instead of advisory. It is the
 deterministic counterpart to the `/devmode c` command (which carries the intent).
@@ -163,8 +164,8 @@ def main() -> None:
 
     if last_risky >= 0 and last_verify <= last_risky and not overridden:
         block(
-            "🚦 devmode gate: you performed a risky action (rebuild/docker build/deploy/"
-            ".env) and have NOT yet verified the end-to-end behavior after it.\n"
+            "🚦 devmode gate: you performed a risky action (docker build/compose, .env, "
+            "or a project pattern) and have NOT yet verified the end-to-end behavior after it.\n"
             "Before concluding: run a fresh verification (e.g. enqueue a job and "
             "confirm it reaches completed/; or run the tests; or check the container "
             "log). Show the evidence.\n"

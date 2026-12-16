@@ -117,7 +117,8 @@ phases); unlike `c`, it adds *routing* + a short pipeline. Parse everything afte
 4. **Execute.** Small steps; critical modules in full; constraints-not-steps if you delegate.
 5. **Verify: evidence, not assertion** (`verification-before-completion`): run the
    real check and **show the output**. The `Stop` hook `verify_gate.py` blocks a
-   "done" with no fresh check after a rebuild/deploy/`.env` change (`VERIFY-OK: <reason>` to override).
+   "done" with no fresh check after a `docker build`/`docker compose` run, a `.env` write
+   or a project pattern in `.devmode/verify-gate.json` (`VERIFY-OK: <reason>` to override).
 6. **Deliver.** What changed, the evidence, one line of next/watch. If it turned
    out project-sized, say so and hand off to the full `/devmode` flow.
 

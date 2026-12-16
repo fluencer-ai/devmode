@@ -523,7 +523,7 @@ def _stop(data: dict[str, Any], root: str, state_path: str) -> int:
     ):
         _save_state(state_path, state)
         return _stop_block(
-            "devmode gate: a risky action ran (rebuild/docker build/deploy/.env), "
+            "devmode gate: a risky action ran (docker build/compose, .env, or a project pattern), "
             "but no fresh end-to-end verification has run after it. Run a real "
             "check and show the evidence, or write VERIFY-OK: <reason> if it does "
             "not apply."

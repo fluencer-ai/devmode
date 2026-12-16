@@ -1,5 +1,5 @@
 """Tests for verify_gate.py: the Stop hook that blocks ending a turn after a
-risky action (rebuild / docker build / deploy / .env write) until a fresh
+risky action (docker build/compose, .env write, project pattern) until a fresh
 end-to-end verification ran AFTER it.
 
 Unlike guardrails (a pure core), this hook is an I/O script: it reads JSON on
