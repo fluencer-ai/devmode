@@ -468,13 +468,18 @@ def _user_prompt_submit(data: dict[str, Any], state_path: str) -> int:
 
 
 def _overall(entry: dict[str, Any]) -> float | None:
-    scores = entry.get("scores", {})
+    """Mean of the numeric criterion scores present, or None. A badly shaped
+    scores field drops the score, not the whole hint. session_resume.py carries
+    the Claude copy; test_session_resume.WarmResumeParityTest keeps them in step."""
+    scores = entry.get("scores")
+    if not isinstance(scores, dict):
+        return None
     vals = []
     for c in CRITERIA:
-        try:
-            vals.append(scores[c]["score"])
-        except Exception:
-            pass
+        item = scores.get(c)
+        score = item.get("score") if isinstance(item, dict) else None
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            vals.append(score)
     return round(sum(vals) / len(vals), 1) if vals else None
 
 
@@ -491,8 +496,8 @@ def _warm_resume(root: str) -> str:
     overall = _overall(last)
     suffix = f" ({overall}/10)" if overall is not None else ""
     if last.get("summary"):
-        suffix += f" - {last['summary']}"
-    lines.append(f"  - Last phase: {last.get('phase', '?')}{suffix}")
+        suffix += f": {last['summary']}"
+    lines.append(f"  • Last phase: {last.get('phase', '?')}{suffix}")
     tracks = [
         d
         for d in glob.glob(os.path.join(root, "conductor", "tracks", "*"))
@@ -500,13 +505,14 @@ def _warm_resume(root: str) -> str:
     ]
     if tracks:
         latest = max(tracks, key=os.path.getmtime)
-        lines.append(f"  - Active track: {os.path.basename(latest)}")
-    recs = last.get("recommendations") or {}
+        lines.append(f"  • Active track: {os.path.basename(latest)}")
+    recs = last.get("recommendations")
+    recs = recs if isinstance(recs, dict) else {}
     for c in CRITERIA:
         if recs.get(c):
-            lines.append(f"  - Next ({c}): {recs[c]}")
+            lines.append(f"  • Next ({c}): {recs[c]}")
             break
-    lines.append("  - Full picture: open devmode-dashboard.html (refresh: python3 .devmode/dashboard.py .)")
+    lines.append("  • Full picture: open devmode-dashboard.html (refresh: python3 .devmode/dashboard.py .)")
     return "\n".join(lines)
 
 

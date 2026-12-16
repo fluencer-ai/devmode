@@ -23,8 +23,15 @@ CRITERIA = ["correctness", "design", "testing", "safety", "clarity"]
 
 
 def _overall(entry):
-    s = entry.get("scores", {})
-    vals = [s[c]["score"] for c in CRITERIA if c in s]
+    """Mean of the numeric criterion scores present, or None. A badly shaped
+    scores field drops the score, not the whole hint. codex_hooks.py carries a
+    copy; test_session_resume.WarmResumeParityTest keeps the two in step."""
+    s = entry.get("scores")
+    if not isinstance(s, dict):
+        return None
+    vals = [s[c]["score"] for c in CRITERIA
+            if isinstance(s.get(c), dict) and isinstance(s[c].get("score"), (int, float))
+            and not isinstance(s[c]["score"], bool)]
     return round(sum(vals) / len(vals), 1) if vals else None
 
 
@@ -71,7 +78,8 @@ def resume_block(root):
     if tracks:
         latest = max(tracks, key=os.path.getmtime)
         lines.append(f"  • Active track: {os.path.basename(latest)}")
-    recs = last.get("recommendations") or {}
+    recs = last.get("recommendations")
+    recs = recs if isinstance(recs, dict) else {}
     for c in CRITERIA:
         if recs.get(c):
             lines.append(f"  • Next ({c}): {recs[c]}")
