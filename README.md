@@ -164,7 +164,7 @@ What you get in the project:
   Codex app metadata,
 - `conductor/` (product/tech-stack/workflow/tracks + per-track `spec.md`/`plan.md`
   templates), `UBIQUITOUS_LANGUAGE.md`,
-- `.devmode/` (scorecard.py, dashboard.py, goal_brief.py, memory.py) + `devmode-dashboard.html`,
+- `.devmode/` (scorecard.py, dashboard.py, goal_brief.py, beads_doctor.py, memory.py) + `devmode-dashboard.html`,
 - `.beads/memories.jsonl`, the orchestrator's project memory,
 - the deterministic hooks wired into `.claude/settings.json` and, when trusted
   in Codex, `.codex/hooks.json`.
@@ -479,18 +479,27 @@ devmode/
 ├── MANUAL-PT-BR.md              # the full usage manual (Portuguese)
 ├── ATTRIBUTION.md               # per-artifact third-party credits
 ├── LICENSE                      # MIT
+├── CHANGELOG.md                 # what changed, release by release
+├── VERSION                      # the pack version setup and update report
+├── setup                        # global install into ~/.devmode and the host folders
 ├── skills/                      # 32 skills (each: SKILL.md + sibling .md files + optional assets/)
 ├── .agents/                     # 8 subagent definitions + Codex repo-skill exposure
 ├── .claude/                     # mirrors (commands/agents) so /devmode works here too
 ├── .codex/                      # Codex config, custom-agent adapters, and hook adapter
 ├── scripts/
 │   ├── audit_skills.py          # pack auditor (consistency, links, overlap, budgets)
+│   ├── build_skill_index.py     # writes references/skill-index.md from the frontmatter
+│   ├── devmode_setup.py         # what ./setup runs (install, check, report, uninstall)
+│   ├── memory.py                # append-only project + personal memory
 │   ├── scorecard.py             # per-phase 5-criteria self-scoring + trend
 │   ├── dashboard.py             # self-contained HTML dashboard generator
-│   └── goal_brief.py            # /goal–/plan brief scaffold + ≤3800-char budget check
+│   ├── goal_brief.py            # /goal–/plan brief scaffold + ≤3800-char budget check
+│   └── beads_doctor.py          # proves the Beads memory layer is live in a project
 ├── references/
 │   ├── foundations.md           # the principles + reading list
-│   └── failure-modes.md         # symptom → skill diagnostic table
+│   ├── failure-modes.md         # symptom → skill diagnostic table
+│   └── skill-index.md           # generated one-page map the orchestrator routes from
+├── docs/                        # audit reports and other dated notes
 ├── integrations/
 │   ├── conductor-beads/         # the layer: installer, hooks, templates, /devmode
 │   └── llm-wiki/                # opt-in knowledge module: /devmode wiki (Karpathy LLM Wiki)
