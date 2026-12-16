@@ -366,5 +366,23 @@ class CodexHooksTest(unittest.TestCase):
             else:
                 os.environ["DEVMODE_HOME"] = old
 
+class GatePatternSyncTest(unittest.TestCase):
+    """The Codex Stop gate must judge risky and verify steps exactly as
+    verify_gate.py does; the two copies drifting is a silent hole."""
+
+    def load(self, name):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_codex_uses_the_same_risky_verify_and_env_patterns(self):
+        claude, codex = self.load("verify_gate"), self.load("codex_hooks")
+        self.assertEqual(codex.RISKY_RE.pattern, "|".join(claude.RISKY))
+        self.assertEqual(codex.VERIFY_RE.pattern, "|".join(claude.VERIFY))
+        self.assertEqual(codex.ENV_WRITE_RE.pattern, claude.ENV_WRITE.pattern)
+
+
 if __name__ == "__main__":
     unittest.main()
