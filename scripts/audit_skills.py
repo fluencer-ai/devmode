@@ -335,11 +335,7 @@ def audit_counts() -> list[str]:
     errors: list[str] = []
     seen_subcounts: dict[str, dict[int, list[str]]] = {}
     scanned = 0
-    for dp, dn, fns in os.walk(ROOT):
-        if "/workspaces" in dp or "/.git" in dp:
-            dn[:] = [d for d in dn if d not in (".git",)]
-            if "/workspaces" in dp:
-                continue
+    for dp, dn, fns in walk_pack():
         for f in fns:
             if not f.endswith(".md") or f in HISTORY_FILES:
                 continue
@@ -505,14 +501,21 @@ def git_ignored(root: str) -> set[str]:
     return {p for p in out.split("\0") if p}
 
 
+def walk_pack():
+    """os.walk over the pack, pruning scratch by its place under ROOT (never by a
+    word in the absolute path, so a clone under /workspaces/ is still audited)."""
+    for dp, dn, fns in os.walk(ROOT):
+        dn[:] = [d for d in dn if d not in (".git", "workspaces", "node_modules")
+                 and not (d == "worktrees" and os.path.basename(dp) == ".claude")]
+        yield dp, dn, fns
+
+
 def audit_em_dash() -> list[str]:
     """Fail if any text file in the pack carries an em dash (house style)."""
     errors: list[str] = []
     scanned = 0
     ignored = git_ignored(ROOT)
-    for dp, dn, fns in os.walk(ROOT):
-        dn[:] = [d for d in dn if d not in (".git", "workspaces", "node_modules")
-                 and not (d == "worktrees" and dp.endswith(".claude"))]
+    for dp, dn, fns in walk_pack():
         for f in fns:
             if not (f.endswith(TEXT_EXT) or f in ("setup", ".gitignore")):
                 continue
@@ -533,11 +536,7 @@ def audit_em_dash() -> list[str]:
 def audit_links() -> list[str]:
     errors: list[str] = []
     checked = 0
-    for dp, dn, fns in os.walk(ROOT):
-        if "/workspaces" in dp or "/.git" in dp:
-            dn[:] = [d for d in dn if d not in (".git",)]
-            if "/workspaces" in dp:
-                continue
+    for dp, dn, fns in walk_pack():
         for f in fns:
             if not f.endswith(".md"):
                 continue
