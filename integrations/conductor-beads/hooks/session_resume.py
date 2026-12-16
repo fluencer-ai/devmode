@@ -82,10 +82,12 @@ def resume_block(root):
 
 def main():
     root = os.environ.get("CLAUDE_PROJECT_DIR", ".")
-    try:
-        lines = resume_block(root) + memory_block(root)
-    except Exception:
-        return 0
+    lines = []
+    for block in (resume_block, memory_block):  # each fails open on its own
+        try:
+            lines += block(root)
+        except Exception:
+            pass
     if lines:
         print("\n".join(lines))
     return 0

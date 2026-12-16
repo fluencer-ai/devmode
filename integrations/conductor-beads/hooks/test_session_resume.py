@@ -178,6 +178,18 @@ class MemoryPrimeTest(unittest.TestCase):
         self.assertFalse(os.path.exists(marker))
         self.assertNotIn("fake", out.stdout)
 
+    def test_a_bad_scorecard_does_not_hide_the_memory(self):
+        subprocess.run([sys.executable, os.path.join(self.root, ".devmode", "memory.py"), "add",
+                        "Reply in PT-BR", "--kind", "preference", "--scope", "global",
+                        "--root", self.root], env=self.env, check=True, capture_output=True)
+        for bad in ('[{"phase": "Align", "scores": {"correctness": 8}}]', '{"not": "a list"}', "[1, 2]"):
+            with self.subTest(bad=bad):
+                with open(os.path.join(self.root, ".devmode", "scorecard.json"), "w") as fh:
+                    fh.write(bad)
+                out = self.hook()
+                self.assertEqual(out.returncode, 0)
+                self.assertIn("Reply in PT-BR", out.stdout)
+
     def test_silent_with_empty_memory(self):
         self.assertEqual(self.hook().stdout, "")
 
