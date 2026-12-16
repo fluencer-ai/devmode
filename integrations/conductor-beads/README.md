@@ -31,17 +31,21 @@ the shell.
 | `hooks/guardrails.py` (+ test) | **Guardrails (gates-as-code)**: a deterministic PreToolUse hook that blocks dangerous operations. Optional (`--with-guardrails`). |
 | `hooks/verify_gate.py` | **Verify-gate (gates-as-code)**: a **Stop** hook that **blocks ending the turn** after a `docker build`, a `docker compose` build/up/restart/down or a `.env` write with no end-to-end verification after it (override: write `VERIFY-OK: <reason>`). A project adds its own risky and verify patterns in `.devmode/verify-gate.json` (`{"risky": [...], "verify": [...]}`), which the installer never writes. Deterministic enforcement of `verification-before-completion`. Optional (`--with-guardrails`). |
 | `hooks/devmode_phase_gate.py` | **Phase-gate (gates-as-code)**: a **Stop** hook that (1) **auto-refreshes `devmode-dashboard.html`** from `.devmode/scorecard.json` (the dashboard can no longer go stale; it used to depend on remembering to run `dashboard.py`); and (2) **blocks ending a full `/devmode` turn** that **did not delegate** to the `devmode-orchestrator` agent (override: `DEVMODE-OK: <reason>`). Robust to the wrong cwd: it finds the project's `.devmode` through the transcript. Deterministic enforcement of the **ceremony** (delegation + dashboard) that prose alone loses under pressure. Optional (`--with-guardrails`). |
+| `hooks/session_resume.py` | **SessionStart** warm resume: the last phase, score and active track, plus the primed memory. Read-only and fail-open; wired by default on Claude (`--no-session-hook` keeps it off). |
 | `hooks/codex_hooks.py` | Codex adapter for the same gates: guardrails, verify-gate, phase-gate, and warm resume. It is wired into `.codex/hooks.json` when `--with-guardrails` is used. |
 | `install.sh` | Bootstrap: establishes the **devmode base** and mounts the **Conductor layer** in a real project. |
+| `update.sh` | Refreshes the devmode-managed files of an installed project to the current base, without touching what the project owns (what `/devmode update` runs). |
 | `templates/CLAUDE.md` | The **project CLAUDE.md**: declares devmode as the base and Conductor as the layer. It is what makes devmode the foundation. |
 | `templates/AGENTS.md` + `templates/codex.config.toml` | Project adapters for Codex: durable instructions, the `devmode` launcher in `.agents/skills/`, agents in `.codex/agents/`, and hooks in `.codex/hooks.json`. |
 | `templates/workflow.md` | Task-cycle adapter (defers to devmode's skills): TDD + FCIS + gray boxes + testing principles (replaces the ">80% coverage" target). |
 | `templates/track/spec.md` | Track spec with `write-prd`'s module/interface rigor. |
 | `templates/track/plan.md` | Phased plan (core → shell → critical), annotatable for Beads and parallel execution. |
+| `templates/track/decisions.md` | The track's ADR log (a superseding decision references the one it overrides). |
 | `templates/track/learnings.md` | The track's learnings journal (the Ralph flywheel); domain deltas flow back into the ubiquitous language. |
 | `templates/product.md`, `tech-stack.md`, `tracks.md`, `patterns.md` | Project context, devmode-aware. |
 | `templates/UBIQUITOUS_LANGUAGE.md` | Glossary + **module map** (devmode treats the map as part of the language). |
 | `templates/beads.json` | Beads config. |
+| `templates/STATE.md` | A file-based living memory (<100 lines), the lightweight alternative to Beads. Copied by hand, not by the installer. |
 
 ## How to try it on a real project
 
