@@ -415,6 +415,19 @@ relative links to every skill instead. The Claude configuration stays intact.
 > (`~/.devmode/memories.jsonl`) and this project (`.beads/memories.jsonl`,
 > created by the installer, mirrored to `bd remember` when Beads is live).
 
+> **Global install, gates and memory by hand.** `./setup --host auto` links
+> devmode into `~/.devmode` and the host's user folders once, for every project
+> (`--check`, `--report`, `--dry-run`, `--uninstall`). `--with-guardrails` on the
+> installer adds the deterministic gates: `guardrails.py` blocks dangerous
+> commands before they run, `verify_gate.py` blocks ending a turn after a
+> `docker build`, a `docker compose` run or a `.env` write with no fresh check
+> after it (`VERIFY-OK: <reason>` when it truly does not apply), and
+> `devmode_phase_gate.py` refreshes the dashboard and blocks a `/devmode` turn
+> that did not delegate to the orchestrator (`DEVMODE-OK: <reason>`). The memory
+> has a small CLI: `python3 .devmode/memory.py add "<text>" --kind preference`
+> (`--scope global` for what holds in every project), `list --query <word>`,
+> `forget <id>`; it refuses anything that looks like a secret.
+
 At **every phase**, the orchestrator shows a **score** (the `self-scorecard` skill): a summary of what was done + a 0–10 mark on 5 criteria (Correctness, Design, Testing, Safety, Clarity) with deltas (`.devmode/scorecard.py`), and it refreshes a **visual dashboard** (`.devmode/dashboard.py` → `devmode-dashboard.html`, no server, no registration). The dashboard carries a **KPI strip**, a **workflow pipeline** (the Align→Refactor phases, reached/current), a **per-phase timeline**, a **sparkline** of the score trend, and a **Gates panel** fed by `.devmode/gates.json` (emitted by your own CI script). At the end, `--final` gives **per-criterion recommendations**. The dashboard is **zero-setup,
 no server and no registration**, just open `devmode-dashboard.html`.
 
