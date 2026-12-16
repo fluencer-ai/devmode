@@ -237,7 +237,7 @@ def _valid_state(st):
     """Only a shape this installer writes: hosts {host: mode}, links {host: record}."""
     if not isinstance(st, dict) or not isinstance(st.get("hosts"), dict):
         return False
-    if any(h not in HOSTS or m not in ("lean", "full") for h, m in st["hosts"].items()):
+    if any(h not in HOSTS or m not in MODES for h, m in st["hosts"].items()):
         return False
     links = st.get("links", {})
     if not isinstance(links, dict) or any(h not in HOSTS for h in links):
