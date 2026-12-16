@@ -35,6 +35,15 @@ Not yet tagged. Newest first.
 - **Docs:** the gate wording matches what it watches, and the README, manuals,
   AGENTS.md and the integration README list the files and scripts that exist.
 
+### Codex guardrail fallback (2026-12-15)
+
+- The Codex adapter (`codex_hooks.py`) also loads the `guardrails.py` that sits
+  next to it, so the base repo and any copy that keeps both files together run
+  the real rules.
+- When no `guardrails.py` loads, the fallback rule R05 now reads split and long
+  flags (`rm -r -f`, `rm -f -r`, `rm --recursive --force`), as the real rules
+  have done since the 2026-11-23 audit. A root target is still refused.
+
 ### Verify gate: project patterns (2026-12-12)
 
 - The verify gate (`verify_gate.py` and the Codex adapter `codex_hooks.py`) reads

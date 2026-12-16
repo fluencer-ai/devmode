@@ -294,7 +294,41 @@ def _is_secretish(text: str) -> bool:
     return bool(ENV_RE.search(low)) or any(s in low for s in SECRET_SUBSTR)
 
 
+_ROOT_TARGETS = {"/", "~", "~/", "$home", "${home}", "*", "/*", "~/*", "$home/*"}
+
+
+def _fallback_rm(cmd: str) -> tuple[str, str] | None:
+    """R05 for the fallback: a recursive force delete in any flag spelling
+    (`-rf`, `-r -f`, `--recursive --force`). It scans the raw text, so a delete
+    inside quotes, a subshell or `$(...)` counts too. Root targets are refused."""
+    for m in re.finditer(r"(?:^|[\s;&|(`'\"/])rm(?=\s)", cmd):
+        rest = re.split(r"[;&|\n)`'\"]", cmd[m.end():], maxsplit=1)[0]
+        recursive = force = False
+        targets: list[str] = []
+        flags_done = False
+        for arg in rest.split():
+            if arg.startswith("#"):
+                break
+            if not flags_done and arg == "--":
+                flags_done = True
+            elif not flags_done and arg.startswith("--"):
+                recursive |= arg == "--recursive"
+                force |= arg == "--force"
+            elif not flags_done and arg.startswith("-") and len(arg) > 1:
+                recursive |= "r" in arg or "R" in arg
+                force |= "f" in arg
+            else:
+                targets.append(arg.lower())
+        if recursive and force:
+            if any(t in _ROOT_TARGETS or re.fullmatch(r"/+\.?", t) for t in targets):
+                return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
+            return "ask", "R05: recursive force delete"
+    return None
+
+
 def _fallback_evaluate(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
+    # Used only when no guardrails.py loads (see _load_claude_evaluate): a
+    # smaller copy of its rules, so a broken install still has a seatbelt.
     if tool_name == "Bash":
         cmd = _command_from_input(tool_input)
         low = cmd.lower()
@@ -308,10 +342,9 @@ def _fallback_evaluate(tool_name: str, tool_input: dict[str, Any]) -> tuple[str,
             r"git\s+(checkout|restore)\s+--?\s*\.", low
         ):
             return "ask", "R04: destructive git operation"
-        if re.search(r"\brm\s+-\w*r\w*f\w*|\brm\s+-\w*f\w*r\w*", low):
-            if re.search(r"\s(/|~|\$home|\*)(\s|/|$)", low):
-                return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
-            return "ask", "R05: recursive force delete"
+        rm = _fallback_rm(cmd)
+        if rm:
+            return rm
         if re.search(r"\b(cat|less|more|head|tail|bat|strings)\b", low) and _is_secretish(low):
             return "ask", "R06: reading a possible secret file"
         return "allow", ""
@@ -326,6 +359,8 @@ def _load_claude_evaluate(root: str):
     candidates = [
         os.path.join(root, ".claude", "hooks", "guardrails.py"),
         os.path.join(root, "integrations", "conductor-beads", "hooks", "guardrails.py"),
+        # The rules shipped next to this adapter (the base repo keeps both in one folder).
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "guardrails.py"),
     ]
     for path in candidates:
         if not os.path.isfile(path):

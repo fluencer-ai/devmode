@@ -80,7 +80,7 @@ class CodexHooksTest(HookCase):
             {
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Bash",
-                "tool_input": {"command": "rm -rf build"},
+                "tool_input": {"command": "rm -rf ~/devmode-test-build"},
             }
         )
         self.assert_denied(blocked)
@@ -88,10 +88,60 @@ class CodexHooksTest(HookCase):
             {
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Bash",
-                "tool_input": {"command": "rm -rf build # DEVMODE-GUARDRAIL-OK"},
+                "tool_input": {"command": "rm -rf ~/devmode-test-build # DEVMODE-GUARDRAIL-OK"},
             }
         )
         self.assert_allowed(allowed)
+
+    def run_lone_hook(self, command, with_guardrails=False):
+        """Run a copy of the adapter in a folder of its own, where no project or
+        sibling guardrails.py exists (unless asked), with HOME pointing nowhere."""
+        lone = tempfile.mkdtemp()
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, lone, True)
+        self.addCleanup(shutil.rmtree, home, True)
+        shutil.copy(HOOK, lone)
+        if with_guardrails:
+            shutil.copy(os.path.join(HERE, "guardrails.py"), lone)
+        data = {"session_id": "sess-1", "turn_id": "turn-1", "cwd": self.dir,
+                "permission_mode": "dontAsk", "hook_event_name": "PreToolUse",
+                "tool_name": "Bash", "tool_input": {"command": command}}
+        env = dict(os.environ, DEVMODE_CODEX_HOOK_STATE_DIR=self.state, HOME=home)
+        env.pop("CLAUDE_PROJECT_DIR", None)
+        return subprocess.run([sys.executable, os.path.join(lone, "codex_hooks.py")],
+                              input=json.dumps(data), capture_output=True, text=True,
+                              cwd=self.dir, env=env)
+
+    def test_adapter_uses_the_guardrails_next_to_it(self):
+        # The real rules allow a recursive delete inside temp; the fallback asks.
+        self.assert_allowed(self.run_lone_hook("rm -rf /tmp/devmode-x", with_guardrails=True))
+
+    def test_fallback_reads_split_recursive_force_flags(self):
+        # Finding 1 of the 2026-11-23 audit, in the fallback the adapter uses
+        # when no guardrails.py can be loaded.
+        for cmd in ("rm -r -f build", "rm -f -r build", "rm -R -f build",
+                    "rm --recursive --force build", "ls && rm -r -f build"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.run_lone_hook(cmd))
+
+    def test_fallback_refuses_split_flags_on_root(self):
+        for cmd in ("rm -r -f /", "rm --recursive --force ~", "rm -r -f $HOME"):
+            with self.subTest(cmd=cmd):
+                proc = self.run_lone_hook(cmd + " # DEVMODE-GUARDRAIL-OK")
+                self.assert_denied(proc)
+
+    def test_fallback_scans_wrapped_deletes(self):
+        # The raw-text scan the old regex had: a delete inside a quoted shell
+        # string, a subshell or a command substitution still counts.
+        for cmd in ('bash -c "rm -r -f /"', "(rm -rf /)", "echo $(rm -rf ~)",
+                    "/bin/rm -r -f /", "xargs rm -rf /"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.run_lone_hook(cmd + " # DEVMODE-GUARDRAIL-OK"))
+
+    def test_fallback_still_allows_plain_commands(self):
+        for cmd in ("ls -la", "rm build.log", "rm -r build", "git status"):
+            with self.subTest(cmd=cmd):
+                self.assert_allowed(self.run_lone_hook(cmd))
 
     def test_pretool_denies_patch_to_env(self):
         proc = self.run_hook(
