@@ -11,8 +11,9 @@ Not yet tagged. Newest first.
   longer crashes the gate; blank project patterns are ignored. A test pins the
   Codex adapter's patterns to `verify_gate.py`'s.
 - **Phase gate:** the dashboard refresh runs only for a project under the
-  session's cwd or `CLAUDE_PROJECT_DIR`, never a `dashboard.py` from a folder
-  the agent merely read.
+  session's cwd or `CLAUDE_PROJECT_DIR`, and only when that root is a project
+  itself (`.git` or `.devmode`, never `/` or home), never a `dashboard.py` from
+  a folder the agent merely read.
 - **Stop and SessionStart hooks:** JSON that is not an object, or odd
   transcript lines, never crash them; a bad scorecard no longer hides the
   memory lines.
@@ -26,6 +27,11 @@ Not yet tagged. Newest first.
 - **Setup and audit:** `--uninstall` works through a linked repo path;
   `build_skill_index.py --help` no longer rewrites the index; the audit skips
   scratch by its place in the repo, not by a word in the absolute path.
+- **Guardrail:** heredocs are scanned in linear time; a quoted or escaped `#`
+  no longer hides the rest of an `rm`; `$'rm'` is read as `rm`.
+- **Codex hooks:** the gate state lives in a private per-user folder and never
+  follows a symlink; the warm resume prints the same lines as on Claude.
+- **Goal brief:** pinned by tests; an unreadable or non-UTF-8 file exits 2.
 - **Docs:** the gate wording matches what it watches, and the README, manuals,
   AGENTS.md and the integration README list the files and scripts that exist.
 
