@@ -95,14 +95,29 @@ def save(hist: list) -> None:
     json.dump(hist, open(HISTORY, "w"), indent=2)
 
 
+def scores_of(entry) -> dict:
+    """The well-formed scores of a stored entry. Older histories wrote bare
+    numbers ({"correctness": 8}); those, and any odd shape, are left out of
+    what is drawn, never rewritten in the file."""
+    scores = entry.get("scores") if isinstance(entry, dict) else None
+    if not isinstance(scores, dict):
+        return {}
+    out = {}
+    for c, v in scores.items():
+        s = v.get("score") if isinstance(v, dict) else None
+        if not isinstance(s, bool) and isinstance(s, (int, float)):
+            out[c] = v
+    return out
+
+
 def overall(scores: dict) -> float:
     vals = [scores[c]["score"] for c in CRITERIA if c in scores]
     return round(sum(vals) / len(vals), 1) if vals else 0.0
 
 
 def render(entry: dict, prev: dict | None) -> None:
-    scores = entry["scores"]
-    pscores = prev["scores"] if prev else {}
+    scores = scores_of(entry)
+    pscores = scores_of(prev)
     print(f"\n{B}╭─ devmode scorecard · Phase: {entry.get('phase','?')} ─────────────────────────────{OFF}")
     if entry.get("summary"):
         print(f"  {DIM}Overview:{OFF} {entry['summary']}")
@@ -120,6 +135,7 @@ def render(entry: dict, prev: dict | None) -> None:
 
 
 def final(hist: list) -> None:
+    hist = [e for e in hist if isinstance(e, dict)]
     if not hist:
         print("No scorecard history yet.")
         return
@@ -127,10 +143,10 @@ def final(hist: list) -> None:
     render(hist[-1], hist[-2] if len(hist) > 1 else None)
     # trend per phase
     print(f"  {DIM}Trend (overall):{OFF} " +
-          "  →  ".join(f"{e.get('phase','?')} {overall(e['scores'])}" for e in hist))
+          "  →  ".join(f"{e.get('phase','?')} {overall(scores_of(e))}" for e in hist))
     # recommendations (agent-authored, carried on the last entry)
-    recs = hist[-1].get("recommendations") or {}
-    if recs:
+    recs = hist[-1].get("recommendations")
+    if isinstance(recs, dict) and recs:
         print(f"\n{B}Recommendations to strengthen each criterion:{OFF}")
         for c in CRITERIA:
             if recs.get(c):
@@ -165,7 +181,7 @@ def main() -> int:
     if why:
         print(why, file=sys.stderr)
         return 1
-    prev = hist[-1] if hist else None
+    prev = next((e for e in reversed(hist) if isinstance(e, dict)), None)
     hist.append(entry)
     save(hist)
     render(entry, prev)

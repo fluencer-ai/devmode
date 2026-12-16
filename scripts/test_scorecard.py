@@ -43,6 +43,27 @@ class ScorecardTest(unittest.TestCase):
         self.assertIn("8.0/10", proc.stdout)
         self.assertEqual(1, len(json.loads(self.read_history())))
 
+    def write_history(self, hist):
+        os.makedirs(os.path.dirname(self.history), exist_ok=True)
+        with open(self.history, "w", encoding="utf-8") as fh:
+            json.dump(hist, fh)
+
+    def test_an_old_history_with_bare_scores_still_renders(self):
+        # Older scorecards wrote {"correctness": 8}; reading them must not crash
+        # --final or the comparison drawn when a new phase is recorded.
+        legacy = [{"phase": "Align", "scores": {"correctness": 8, "design": "x"}},
+                  "not an entry", {"phase": "Language"}]
+        self.write_history(legacy)
+        proc = self.run_card("--final")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        proc = self.run_card(stdin=json.dumps(GOOD))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        saved = json.loads(self.read_history())
+        self.assertEqual(legacy, saved[:3], "old entries are kept as they were")
+        self.assertEqual(GOOD, saved[3])
+
     def test_malformed_scores_are_refused_and_not_saved(self):
         self.run_card(stdin=json.dumps(GOOD))
         before = self.read_history()
