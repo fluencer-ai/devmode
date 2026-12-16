@@ -341,5 +341,30 @@ class CodexHooksTest(unittest.TestCase):
         self.assertIn("Reply in PT-BR", proc.stdout)
 
 
+    def test_session_start_bad_scorecard_still_primes_memory(self):
+        if MEMORY is None:
+            self.skipTest("devmode's memory.py is not next to this hook")
+        d = os.path.join(self.dir, ".devmode")
+        os.makedirs(d)
+        shutil.copy(MEMORY, os.path.join(d, "memory.py"))
+        env = dict(os.environ, DEVMODE_HOME=self.state, DEVMODE_MEMORY_NO_BD="1")
+        subprocess.run([sys.executable, os.path.join(d, "memory.py"), "add", "Reply in PT-BR",
+                        "--scope", "global", "--root", self.dir], env=env, check=True,
+                       capture_output=True)
+        os.environ["DEVMODE_HOME"], old = self.state, os.environ.get("DEVMODE_HOME")
+        try:
+            for bad in ('{"not": "a list"}', "[1, 2]", '[{"phase": "Align", "scores": []}]'):
+                with self.subTest(bad=bad):
+                    with open(os.path.join(d, "scorecard.json"), "w") as fh:
+                        fh.write(bad)
+                    proc = self.run_hook({"hook_event_name": "SessionStart"})
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn("Reply in PT-BR", proc.stdout)
+        finally:
+            if old is None:
+                os.environ.pop("DEVMODE_HOME")
+            else:
+                os.environ["DEVMODE_HOME"] = old
+
 if __name__ == "__main__":
     unittest.main()

@@ -447,7 +447,7 @@ def _warm_resume(root: str) -> str:
             hist = json.load(fh)
     except Exception:
         return ""
-    if not hist:
+    if not isinstance(hist, list) or not hist or not isinstance(hist[-1], dict):
         return ""
     last = hist[-1]
     lines = ["[devmode] Warm resume, pick up where the loop left off:"]
@@ -496,7 +496,13 @@ def _memory_prime(root: str) -> str:
 
 
 def _session_start(root: str) -> int:
-    text = "\n".join(t for t in (_warm_resume(root), _memory_prime(root)) if t)
+    parts = []
+    for block in (_warm_resume, _memory_prime):  # each fails open on its own
+        try:
+            parts.append(block(root))
+        except Exception:
+            pass
+    text = "\n".join(t for t in parts if t)
     if text:
         print(text)
     return _allow()
