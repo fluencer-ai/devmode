@@ -59,8 +59,8 @@ def devmode_args(text: str) -> str:
 
 
 def iter_blocks(entry):
-    msg = (entry or {}).get("message") or {}
-    content = msg.get("content")
+    msg = entry.get("message") if isinstance(entry, dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, list):
         return content
     if isinstance(content, str):
@@ -110,6 +110,8 @@ def main() -> None:
         data = json.load(sys.stdin)
     except Exception:
         allow()
+    if not isinstance(data, dict):
+        allow()
     if data.get("stop_hook_active"):
         allow()
     cwd = data.get("cwd") or os.getcwd()
@@ -132,7 +134,7 @@ def main() -> None:
     override_idx = -1          # last DEVMODE-OK override (assistant)
 
     for i, e in enumerate(entries):
-        if not e:
+        if not isinstance(e, dict):
             continue
         typ = e.get("type")
         for b in iter_blocks(e):
