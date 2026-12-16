@@ -96,6 +96,12 @@ class GuardrailTest(unittest.TestCase):
         for cmd in ('rm -rf "/tmp/cache old"', "rm -rf /tmp/cache # cleanup"):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
 
+    def test_a_quoted_hash_is_not_a_comment(self):
+        for cmd in ('rm -rf "#x" /', "rm -rf '#x' /", 'rm -rf "a #x" /', "rm -rf \\#x /"):
+            self.assertEqual(bash(cmd)[0], "deny", cmd)
+        for cmd in ("ls # rm -rf /", "ls #rm -rf /", "rm -rf /tmp/x # /"):
+            self.assertEqual(bash(cmd)[0], "allow", cmd)
+
     def test_code_heredoc_reading_a_secret_file_asks(self):
         for name in ("credentials.prod.json", "id_rsa.backup", "id_rsa"):
             self.assertEqual(bash(f"python3 - <<EOF\nopen('{name}').close()\nEOF")[0], "ask", name)

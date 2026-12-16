@@ -214,15 +214,13 @@ _RM_SEGMENT = re.compile(r"[;|&()\n`]+")
 
 
 def _rm_operands(toks):
-    """Operands of the first recursive+forced `rm` in one token list, or None. Flags count only before `--`;
-    a token that starts with `#` opens a shell comment."""
+    """Operands of the first recursive+forced `rm` in one token list, or None. Flags count only before `--`.
+    Comments are already gone (the tokenizers drop them), so a token like a quoted `"#x"` is an operand."""
     for i, t in enumerate(toks):
         if _os.path.basename(t) != "rm":
             continue
         short, longs, operands, opts = "", set(), [], True
         for x in toks[i + 1:]:
-            if x.startswith("#"):
-                break
             if opts and x == "--":
                 opts = False
             elif opts and x.startswith("--"):
@@ -237,9 +235,28 @@ def _rm_operands(toks):
     return None
 
 
+def _uncomment(seg: str) -> str:
+    """`seg` without its shell comment: a `#` that starts a word, outside quotes and not escaped.
+    A `#` inside a word (`/tmp/a#b`) or inside quotes (`"#x"`) is literal."""
+    quote, i = None, 0
+    while i < len(seg):
+        c = seg[i]
+        if c == "\\" and quote != "'":
+            i += 1  # the next character is literal
+        elif quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or seg[i - 1] in " \t\r"):
+            return seg[:i]
+        i += 1
+    return seg
+
+
 def _split_quoted(seg: str):
+    seg = _uncomment(seg)
     try:
-        return _shlex.split(seg)  # quotes kept as one word; `#` is literal (comments handled above)
+        return _shlex.split(seg)  # quotes kept as one word; the comment is already cut
     except ValueError:
         return [t.strip("'\"") for t in seg.split()]  # a segment cut inside quotes
 
