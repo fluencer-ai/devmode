@@ -2,6 +2,9 @@
 
 Run:  python3 -m unittest test_guardrails   (from this directory)
 """
+import contextlib
+import signal
+import time
 import unittest
 
 from guardrails import evaluate
@@ -13,6 +16,24 @@ def bash(cmd):
 
 def write(path):
     return evaluate("Write", {"file_path": path})
+
+
+@contextlib.contextmanager
+def deadline(seconds):
+    """Cut a runaway call short (SIGALRM, where the OS has it) so a slow scan fails the test fast."""
+    if not hasattr(signal, "setitimer"):
+        yield
+        return
+
+    def stop(*_):
+        raise AssertionError(f"still running after {seconds:.1f}s")
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 class GuardrailTest(unittest.TestCase):
@@ -114,6 +135,19 @@ class GuardrailTest(unittest.TestCase):
             self.assertEqual(bash(cmd)[0], "ask", cmd)
         for cmd in (f'echo "cat {env}"', f'git commit -m "see {env} docs; cat later"'):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
+
+    # S5: a long command full of unclosed heredocs is judged in linear time, not stalled by backtracking.
+    # The bound is relative to a plain command of the same length, so a busy machine does not fail it.
+    def test_long_pathological_heredoc_command_is_judged_in_linear_time(self):
+        size = 50000
+        start = time.perf_counter()
+        bash("echo hello world; " * (size // 18))
+        limit = 1.0 + 5 * (time.perf_counter() - start)
+        for unit in ("<<a\n", "cat <<EOF\n", "python3 <<a\n"):
+            start = time.perf_counter()
+            with deadline(limit):
+                bash(unit * (size // len(unit)))
+            self.assertLess(time.perf_counter() - start, limit, repr(unit))
 
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
