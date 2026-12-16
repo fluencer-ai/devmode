@@ -59,7 +59,7 @@ reused (no files copied), as noted.
 | `skills/code-review` (the *green-by-deletion* tripwire: a fix that disables/comments the very test it was meant to satisfy is an automatic finding) | the `loop-verifier` "no-cheating" gate (concept only: none of the npm CLIs / MCP server / scheduler / readiness-score) | [cobusgreyling/loop-engineering](https://github.com/cobusgreyling/loop-engineering) | MIT |
 | `skills/self-scorecard`, `scripts/scorecard.py`, `scripts/dashboard.py` | devmode-original | (none) | - |
 | `skills/goal-brief`, `scripts/goal_brief.py` | devmode-original (emits Claude Code `/goal` & `/plan` commands; the commands are referenced, not vendored) | (none) | - |
-| `integrations/conductor-beads` (STATE.md memory pattern) | `templates/state.md` | [gsd-build/get-shit-done](https://github.com/gsd-build/get-shit-done) → now [open-gsd/gsd-core](https://github.com/open-gsd/gsd-core) | MIT |
+| `integrations/conductor-beads` (STATE.md memory pattern) | `templates/STATE.md` | [gsd-build/get-shit-done](https://github.com/gsd-build/get-shit-done) → now [open-gsd/gsd-core](https://github.com/open-gsd/gsd-core) | MIT |
 | `.agents/code-quality-analyzer`, `.agents/security-scanner`, `.agents/test-coverage-analyzer` (parallel review panel) | `agents/code-quality-analyzer`, `agents/security-scanner`, `agents/test-coverage-analyzer` | [rbarcante/claude-conductor](https://github.com/rbarcante/claude-conductor) | Apache-2.0 |
 | `integrations/.../templates/track/decisions.md` (ADR), INTEGRATION WARM START handoff | `protocols/decision-capture`, `commands/implement` | rbarcante/claude-conductor | Apache-2.0 |
 | `skills/grill-me` (structured A/B/C/D/E choices) | `templates/askuserquestion-patterns` | rbarcante/claude-conductor | Apache-2.0 |
