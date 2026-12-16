@@ -3,11 +3,26 @@
 Run:  python3 -m unittest test_guardrails   (from this directory)
 """
 import contextlib
+import os
 import signal
 import time
 import unittest
 
 from guardrails import evaluate
+
+
+_CWD = os.getcwd()
+
+
+def setUpModule():
+    """A relative rm operand is judged against the working directory, and one inside temp is a temp delete
+    (allowed). Judge from the filesystem root, so the results do not depend on where the repo lives
+    (a checkout under /private/tmp would turn every relative `rm -rf build/` into an allow)."""
+    os.chdir(os.path.abspath(os.sep))
+
+
+def tearDownModule():
+    os.chdir(_CWD)
 
 
 def bash(cmd):
