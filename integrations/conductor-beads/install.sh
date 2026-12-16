@@ -28,8 +28,10 @@
 #                        needs it (Codex lists every linked description per turn).
 #   --with-conductor     Clone upstream Conductor-Beads and copy its slash commands
 #                        + conductor/beads skills (skip if installed globally).
-#   --with-guardrails    Install the deterministic PreToolUse guardrail hook and
-#                        wire it into .claude/settings.json (gates-as-code).
+#   --with-guardrails    Install the deterministic gates (guardrails.py on
+#                        PreToolUse, verify_gate.py + devmode_phase_gate.py on
+#                        Stop) and wire them into .claude/settings.json and
+#                        .codex/hooks.json (gates-as-code).
 #   --no-session-hook    Don't wire the SessionStart memory hook. By default it is
 #                        wired (Claude), so each session starts with the memory
 #                        primed. Remembered across updates in .devmode/session-hook.
