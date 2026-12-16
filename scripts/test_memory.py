@@ -272,5 +272,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual([r["text"] for r in rows], ["Use pnpm, never npm"])
 
 
+    def test_a_damaged_line_hides_nothing_else(self):
+        self.run_cli("add", "Deploys wait for an explicit OK", "--kind", "decision")
+        path = os.path.join(self.root, ".beads", "memories.jsonl")
+        with open(path, "ab") as fh:
+            fh.write(b'{"id": "m-bad", "text": "caf\xff"}\n')
+            fh.write(b'{"id": "m-hand", "text": "Hand-written note"}\n')
+        out = self.run_cli("prime").stdout
+        self.assertIn("Deploys wait for an explicit OK", out)
+        listed = self.run_cli("list")
+        self.assertNotIn("Traceback", listed.stderr)
+        self.assertIn("Deploys wait for an explicit OK", listed.stdout)
+        self.assertIn("Hand-written note", listed.stdout)
+
+    def test_forget_unknown_id_fails_cleanly(self):
+        p = self.run_cli("forget", "m-0000000000", ok=False)
+        self.assertEqual(1, p.returncode)
+        self.assertNotIn("Traceback", p.stderr)
+
 if __name__ == "__main__":
     unittest.main()
