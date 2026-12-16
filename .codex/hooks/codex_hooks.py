@@ -294,15 +294,25 @@ def _is_secretish(text: str) -> bool:
     return bool(ENV_RE.search(low)) or any(s in low for s in SECRET_SUBSTR)
 
 
-_ROOT_TARGETS = {"/", "~", "~/", "$home", "${home}", "*", "/*", "~/*", "$home/*"}
+_ROOT_TARGETS = {"/", "/*", "~", "~/*", "$home", "$home/*", "${home}", "${home}/*", "*"}
+
+
+def _is_root_target(arg: str) -> bool:
+    """`/`, `///`, `/./`, `~/./*`, `$HOME/.//` all name the root they look like."""
+    parts = [p for p in arg.split("/") if p not in ("", ".")]
+    if not parts:
+        return arg.startswith("/")
+    return ("/" if arg.startswith("/") else "") + "/".join(parts) in _ROOT_TARGETS
 
 
 def _fallback_rm(cmd: str) -> tuple[str, str] | None:
     """R05 for the fallback: a recursive force delete in any flag spelling
-    (`-rf`, `-r -f`, `--recursive --force`). It scans the raw text, so a delete
-    inside quotes, a subshell or `$(...)` counts too. Root targets are refused."""
-    for m in re.finditer(r"(?:^|[\s;&|(`'\"/])rm(?=\s)", cmd):
-        rest = re.split(r"[;&|\n)`'\"]", cmd[m.end():], maxsplit=1)[0]
+    (`-rf`, `-r -f`, `--recursive --force`). It scans the raw text in lower
+    case with quotes and escapes dropped, so `\\rm`, `"rm"`, `bash -c "rm ..."`,
+    a subshell and `$(...)` all count. Root targets are refused."""
+    text = re.sub(r"\\(?=\w)", "", cmd.lower()).replace('"', "").replace("'", "")
+    for m in re.finditer(r"(?:^|[\s;&|(`/])rm(?=\s)", text):
+        rest = re.split(r"[;&|\n)`]", text[m.end():], maxsplit=1)[0]
         recursive = force = False
         targets: list[str] = []
         flags_done = False
@@ -315,12 +325,12 @@ def _fallback_rm(cmd: str) -> tuple[str, str] | None:
                 recursive |= arg == "--recursive"
                 force |= arg == "--force"
             elif not flags_done and arg.startswith("-") and len(arg) > 1:
-                recursive |= "r" in arg or "R" in arg
+                recursive |= "r" in arg
                 force |= "f" in arg
             else:
-                targets.append(arg.lower())
+                targets.append(arg)
         if recursive and force:
-            if any(t in _ROOT_TARGETS or re.fullmatch(r"/+\.?", t) for t in targets):
+            if any(_is_root_target(t) for t in targets):
                 return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
             return "ask", "R05: recursive force delete"
     return None

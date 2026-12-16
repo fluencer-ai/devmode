@@ -37,12 +37,14 @@ Not yet tagged. Newest first.
 
 ### Codex guardrail fallback (2026-12-15)
 
-- The Codex adapter (`codex_hooks.py`) also loads the `guardrails.py` that sits
-  next to it, so the base repo and any copy that keeps both files together run
-  the real rules.
-- When no `guardrails.py` loads, the fallback rule R05 now reads split and long
-  flags (`rm -r -f`, `rm -f -r`, `rm --recursive --force`), as the real rules
-  have done since the 2026-11-23 audit. A root target is still refused.
+- When no `guardrails.py` loads, the Codex adapter's fallback rule R05 now reads
+  split and long flags (`rm -r -f`, `rm -f -r`, `rm --recursive --force`), as the
+  real rules have done since the 2026-11-23 audit. It also sees `\rm`, a quoted
+  `"rm"`, upper case, and a delete inside quotes or a subshell, and it refuses a
+  root target in any spelling (`$HOME/`, `~/.`, `"/"`).
+- The adapter also loads a `guardrails.py` that sits next to it. Installs keep
+  the two apart, so this matters only when the adapter runs from
+  `integrations/conductor-beads/hooks/` (its tests).
 
 ### Verify gate: project patterns (2026-12-12)
 

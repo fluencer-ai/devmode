@@ -93,7 +93,7 @@ class CodexHooksTest(HookCase):
         )
         self.assert_allowed(allowed)
 
-    def run_lone_hook(self, command, with_guardrails=False):
+    def run_lone_hook(self, command, with_guardrails=False, tool_name="Bash", tool_input=None):
         """Run a copy of the adapter in a folder of its own, where no project or
         sibling guardrails.py exists (unless asked), with HOME pointing nowhere."""
         lone = tempfile.mkdtemp()
@@ -105,13 +105,15 @@ class CodexHooksTest(HookCase):
             shutil.copy(os.path.join(HERE, "guardrails.py"), lone)
         data = {"session_id": "sess-1", "turn_id": "turn-1", "cwd": self.dir,
                 "permission_mode": "dontAsk", "hook_event_name": "PreToolUse",
-                "tool_name": "Bash", "tool_input": {"command": command}}
+                "tool_name": tool_name, "tool_input": tool_input or {"command": command}}
         env = dict(os.environ, DEVMODE_CODEX_HOOK_STATE_DIR=self.state, HOME=home)
         env.pop("CLAUDE_PROJECT_DIR", None)
         return subprocess.run([sys.executable, os.path.join(lone, "codex_hooks.py")],
                               input=json.dumps(data), capture_output=True, text=True,
                               cwd=self.dir, env=env)
 
+    @unittest.skipUnless(os.path.isfile(os.path.join(HERE, "guardrails.py")),
+                         "an installed .codex/hooks has no guardrails.py next to the adapter")
     def test_adapter_uses_the_guardrails_next_to_it(self):
         # The real rules allow a recursive delete inside temp; the fallback asks.
         self.assert_allowed(self.run_lone_hook("rm -rf /tmp/devmode-x", with_guardrails=True))
@@ -137,6 +139,27 @@ class CodexHooksTest(HookCase):
                     "/bin/rm -r -f /", "xargs rm -rf /"):
             with self.subTest(cmd=cmd):
                 self.assert_denied(self.run_lone_hook(cmd + " # DEVMODE-GUARDRAIL-OK"))
+
+    def test_fallback_sees_escaped_quoted_and_upper_case_rm(self):
+        for cmd in ("\\rm -rf /", "\\rm -rf ~", '"rm" -rf /', "'rm' -r -f ~", "RM -rf ~"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.run_lone_hook(cmd + " # DEVMODE-GUARDRAIL-OK"))
+        self.assert_denied(self.run_lone_hook("\\rm -rf build"))
+
+    def test_fallback_root_target_in_any_spelling_is_refused(self):
+        # A deny is not lifted by the override marker; an ask would be.
+        for target in ("$HOME/", "~/.", "~/./*", "///", "/./", '"/"', '"$HOME"', "${HOME}/*", "$HOME/.//"):
+            with self.subTest(target=target):
+                self.assert_denied(self.run_lone_hook(f"rm -rf {target} # DEVMODE-GUARDRAIL-OK"))
+        self.assert_denied(self.run_lone_hook("bash -c 'rm -rf \"/\"' # DEVMODE-GUARDRAIL-OK"))
+
+    def test_fallback_keeps_its_other_rules(self):
+        self.assert_denied(self.run_lone_hook("sudo ls"))
+        self.assert_denied(self.run_lone_hook("git reset --hard HEAD~1"))
+        self.assert_denied(self.run_lone_hook("", tool_name="Write",
+                                              tool_input={"file_path": ".git/config"}))
+        self.assert_allowed(self.run_lone_hook("", tool_name="Write",
+                                               tool_input={"file_path": "src/app.py"}))
 
     def test_fallback_still_allows_plain_commands(self):
         for cmd in ("ls -la", "rm build.log", "rm -r build", "git status"):
