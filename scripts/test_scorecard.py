@@ -57,6 +57,8 @@ class ScorecardTest(unittest.TestCase):
         proc = self.run_card("--final")
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("Align n/a", proc.stdout, "an unreadable phase is not shown as a zero")
+        self.assertNotIn("Align 0.0", proc.stdout)
         proc = self.run_card(stdin=json.dumps(GOOD))
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)

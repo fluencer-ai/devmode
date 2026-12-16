@@ -143,7 +143,7 @@ def final(hist: list) -> None:
     render(hist[-1], hist[-2] if len(hist) > 1 else None)
     # trend per phase
     print(f"  {DIM}Trend (overall):{OFF} " +
-          "  →  ".join(f"{e.get('phase','?')} {overall(scores_of(e))}" for e in hist))
+          "  →  ".join(f"{e.get('phase','?')} {overall(scores_of(e)) if scores_of(e) else 'n/a'}" for e in hist))
     # recommendations (agent-authored, carried on the last entry)
     recs = hist[-1].get("recommendations")
     if isinstance(recs, dict) and recs:
