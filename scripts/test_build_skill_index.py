@@ -49,6 +49,16 @@ class IndexTest(unittest.TestCase):
         rows = [ln for ln in idx.render(self.root).splitlines() if ln.startswith("- **")]
         self.assertEqual(["- **alpha**: a", "- **zeta**: z"], rows)
 
+    def test_help_and_unknown_flags_never_write(self):
+        out = os.path.join(self.root, "skill-index.md")
+        real, idx.OUT = idx.OUT, out
+        try:
+            self.assertEqual(0, idx.main(["--help"]))
+            self.assertEqual(2, idx.main(["--chek"]))
+            self.assertFalse(os.path.exists(out))
+        finally:
+            idx.OUT = real
+
     def test_the_real_index_is_current(self):
         self.assertEqual(0, idx.main(["--check"]))
 
