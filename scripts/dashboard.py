@@ -17,6 +17,7 @@ Default output: <project>/devmode-dashboard.html
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import html
 import json
@@ -339,11 +340,12 @@ ul{{margin:8px 0 0;padding-left:18px}} li{{margin:4px 0}}
 
 
 def main(argv=None):
-    args = [a for a in (sys.argv[1:] if argv is None else argv) if a != "-o"]
-    argv_full = sys.argv if argv is None else ["dashboard.py", *argv]
-    root = next((a for a in args if not a.endswith(".html")), ".")
-    out = next((argv_full[i + 1] for i, a in enumerate(argv_full) if a == "-o"),
-               os.path.join(root, "devmode-dashboard.html"))
+    ap = argparse.ArgumentParser(description="Write a static HTML overview of a devmode project.")
+    ap.add_argument("project", nargs="?", default=".", help="project root (default: cwd)")
+    ap.add_argument("-o", "--output", help="output file (default: <project>/devmode-dashboard.html)")
+    ns = ap.parse_args(argv)
+    root = ns.project
+    out = ns.output or os.path.join(root, "devmode-dashboard.html")
     page = render(root)  # render first: a failure must not truncate the old file
     tmp = f"{out}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
