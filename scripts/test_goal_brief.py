@@ -117,6 +117,20 @@ class GoalBriefCliTest(unittest.TestCase):
         self.assertIn("cannot read brief file", proc.stderr)
         self.assertClean(proc)
 
+    def test_non_utf8_files_fail_cleanly(self):
+        path = os.path.join(self.dir, "latin1.md")
+        with open(path, "wb") as fh:
+            fh.write(b"# Spec: caf\xe9\n\xff\xfe\n")
+        spec = self.write("spec.md", SPEC)
+        for args, label in ((("check", path), "brief file"),
+                            (("scaffold", path), "spec file"),
+                            (("scaffold", spec, "--plan", path), "plan file")):
+            with self.subTest(args=args):
+                proc = self.run_cli(*args)
+                self.assertEqual(2, proc.returncode, proc.stderr)
+                self.assertIn(f"cannot read {label}", proc.stderr)
+                self.assertClean(proc)
+
     def test_scaffold_without_a_spec_fails_cleanly(self):
         proc = self.run_cli("scaffold")
         self.assertEqual(2, proc.returncode)
