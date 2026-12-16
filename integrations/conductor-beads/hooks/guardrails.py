@@ -199,6 +199,22 @@ def reads_secret(cmd: str) -> bool:
 _QUOTED = re.compile(r"['\"`]([^'\"`\s]*(?:[./][^'\"`\s]*|id_[^'\"`\s]*))['\"`]")
 
 
+_ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_ANSI_C_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)
+_ANSI_C_CHAR = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
+
+
+def _ansi_c(cmd: str) -> str:
+    """`cmd` with each `$'...'` (ANSI-C quoting) written as the plain quoted word it spells: `$'\\x72m'` is
+    `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding."""
+    def char(m):
+        e = m.group(1)
+        if e[0] in "xuU":
+            return chr(min(int(e[1:], 16), 0x10FFFF))
+        return chr(int(e, 8)) if e[0] in "01234567" else _ANSI_C_CHAR.get(e, e)
+    return _ANSI_C.sub(lambda m: _shlex.quote(_ANSI_C_ESC.sub(char, m.group(1))), cmd)
+
+
 def _assignments(cmd: str) -> dict:
     env = {}
     for m in re.finditer(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)", cmd):
@@ -266,15 +282,16 @@ def rm_recursive_force_targets(cmd: str):
     (-rf, -fr, -r -f, -R -f, --recursive --force). Two readings, both kept: the raw text split at shell
     operators (sees heredoc bodies, `xargs -0`, `timeout 5`), and the parsed simple commands (keeps a quoted
     operand with `(` or `;` whole). An operand list from either reading is judged."""
-    out = []
-    for seg in _RM_SEGMENT.split(cmd):
-        ops = _rm_operands(_split_quoted(seg))
-        if ops is not None:
-            out.append(ops)
-    for w in simple_commands(cmd):
-        ops = _rm_operands(w)
-        if ops is not None:
-            out.append(ops)
+    out, alt = [], _ansi_c(cmd)
+    for text in [cmd] + ([alt] if alt != cmd else []):  # `$'rm' -rf /` is an rm too
+        for seg in _RM_SEGMENT.split(text):
+            ops = _rm_operands(_split_quoted(seg))
+            if ops is not None:
+                out.append(ops)
+        for w in simple_commands(text):
+            ops = _rm_operands(w)
+            if ops is not None:
+                out.append(ops)
     return out
 
 
@@ -330,7 +347,8 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
             return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
         if targets and deletes_outside_temp(cmd):
             return "ask", "R05: recursive force delete outside temp; confirm the scope"
-        if reads_secret(cmd):
+        alt = _ansi_c(cmd)
+        if reads_secret(cmd) or (alt != cmd and reads_secret(alt)):
             return "ask", "R06: reading a possible secret file; confirm"
         return "allow", ""
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):

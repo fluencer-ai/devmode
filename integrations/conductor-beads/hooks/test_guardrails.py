@@ -102,6 +102,12 @@ class GuardrailTest(unittest.TestCase):
         for cmd in ("ls # rm -rf /", "ls #rm -rf /", "rm -rf /tmp/x # /"):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
 
+    def test_ansi_c_quoting_is_read_as_the_word_it_spells(self):
+        for cmd in ("$'rm' -rf /", "$'r'm -rf /", "$'\\x72m' -rf /", "bash -c \"$'rm' -rf /\""):
+            self.assertEqual(bash(cmd)[0], "deny", cmd)
+        self.assertEqual(bash("cat $'." + "env'")[0], "ask")
+        self.assertEqual(bash("echo $'a\\tb'")[0], "allow")
+
     def test_code_heredoc_reading_a_secret_file_asks(self):
         for name in ("credentials.prod.json", "id_rsa.backup", "id_rsa"):
             self.assertEqual(bash(f"python3 - <<EOF\nopen('{name}').close()\nEOF")[0], "ask", name)
