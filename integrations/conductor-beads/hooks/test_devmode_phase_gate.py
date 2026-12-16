@@ -51,6 +51,7 @@ def text_block(s):
 class PhaseGateTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.env_extra = {}
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -65,8 +66,11 @@ class PhaseGateTest(unittest.TestCase):
             stdin["transcript_path"] = tpath
         if stdin_extra:
             stdin.update(stdin_extra)
+        env = dict(os.environ)
+        env.pop("CLAUDE_PROJECT_DIR", None)
+        env.update(self.env_extra)
         return subprocess.run([sys.executable, HOOK], input=json.dumps(stdin),
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
 
     def make_project(self, name, dashboard_body):
         """A project dir with .devmode/scorecard.json + a stand-in dashboard.py."""
@@ -199,6 +203,45 @@ class PhaseGateTest(unittest.TestCase):
         self.assertBlocked(proc)
         self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")),
                         "dashboard should refresh even on a turn that ends up blocked")
+
+    WRITES_HTML = ("import os, sys\n"
+                   "open(os.path.join(sys.argv[1], 'devmode-dashboard.html'), 'w').write('ok')\n")
+
+    def touched(self, proj):
+        """A turn whose only trace of the project is a Read of its scorecard."""
+        path = os.path.join(proj, ".devmode", "scorecard.json")
+        return [user("look at the score"),
+                assistant({"type": "tool_use", "name": "Read", "input": {"file_path": path}})]
+
+    def test_dashboard_of_a_folder_outside_the_session_is_never_run(self):
+        # Reading a cloned repo's .devmode/ must not run its dashboard.py:
+        # that would be code from outside the session, run with no prompt.
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        self.dir, home = outside, self.dir
+        proj = self.make_project("cloned", self.WRITES_HTML)
+        self.dir = home
+        session = os.path.join(self.dir, "session")
+        os.makedirs(session)
+        proc = self.run_gate(self.touched(proj), cwd=session)
+        self.assertAllowed(proc)
+        self.assertFalse(os.path.exists(os.path.join(proj, "devmode-dashboard.html")),
+                         "a dashboard.py outside cwd and CLAUDE_PROJECT_DIR must not run")
+
+    def test_dashboard_of_a_project_under_the_session_still_refreshes(self):
+        proj = self.make_project(os.path.join("workspaces", "exp"), self.WRITES_HTML)
+        proc = self.run_gate(self.touched(proj), cwd=self.dir)
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")))
+
+    def test_dashboard_under_claude_project_dir_refreshes_from_any_cwd(self):
+        proj = self.make_project("proj", self.WRITES_HTML)
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        self.env_extra = {"CLAUDE_PROJECT_DIR": proj}
+        proc = self.run_gate(self.touched(proj), cwd=elsewhere)
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")))
 
 
 if __name__ == "__main__":

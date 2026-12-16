@@ -90,6 +90,20 @@ def find_project(file_blobs, cwd):
     return None
 
 
+def inside_session(proj: str, cwd: str) -> bool:
+    """True when proj sits under the session's own folders (cwd or
+    CLAUDE_PROJECT_DIR). The transcript can name any folder the agent read,
+    so a project found only there is never trusted to run its own code."""
+    real = os.path.realpath(proj)
+    for root in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")):
+        if not root:
+            continue
+        root = os.path.realpath(root)
+        if real == root or real.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
 def refresh_dashboard(proj: str) -> None:
     try:
         sc = os.path.join(proj, ".devmode", "scorecard.json")
@@ -162,8 +176,10 @@ def main() -> None:
                     override_idx = i
 
     # 1) keep the dashboard fresh: no excuses.
+    #    Only a project inside this session: dashboard.py is code, and a folder
+    #    the agent merely read (a cloned repo) must not get to run it.
     proj = find_project(file_blobs, cwd)
-    if proj:
+    if proj and inside_session(proj, cwd):
         refresh_dashboard(proj)
 
     # 2) enforce orchestrator delegation on a full /devmode turn.
