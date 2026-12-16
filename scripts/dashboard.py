@@ -8,7 +8,7 @@ without the infrastructure.
 
 Reads (relative to the project root / cwd):
   .devmode/scorecard.json            → the 5-criteria scores + per-phase trend
-  .devmode/gates.json                → last gate-ladder run (written by ci/check.sh)
+  .devmode/gates.json                → last gate-ladder run (written by your own CI script)
   conductor/tracks/<id>/plan.md      → phase/task progress ([ ]/[x]/[~]/[!])
   conductor/tracks/<id>/decisions.md → ADR count
 
@@ -153,8 +153,8 @@ def gates_card(root):
     g = load_json(root, "gates.json")
     if not g:
         return ('<span class="note">-</span>',
-                '<p class="note">No gate run recorded yet. Run <code>ci/check.sh</code>'
-                ': it writes <code>.devmode/gates.json</code>.</p>')
+                '<p class="note">No gate run recorded yet. Have your CI script write '
+                '<code>.devmode/gates.json</code>.</p>')
     items = g.get("gates", [])
     allok = g.get("ok", all(x.get("ok") for x in items)) if items else False
     kpi = '<span class="ok">&#10003; pass</span>' if allok else '<span class="bad">&#10007; fail</span>'
