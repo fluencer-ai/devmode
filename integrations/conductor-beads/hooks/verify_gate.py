@@ -115,7 +115,7 @@ def main() -> None:
 
     last_risky = -1
     last_verify = -1
-    overridden = False
+    last_override = -1
     pending_verify_ids: set[str] = set()
     pending_verify_without_id = False
     i = 0
@@ -125,6 +125,7 @@ def main() -> None:
         except Exception:
             continue
         msg = e.get("message") or {}
+        role = msg.get("role") or e.get("type")
         content = msg.get("content")
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content}] if content else []
         for b in blocks:
@@ -157,12 +158,13 @@ def main() -> None:
                     pending_verify_ids.discard(tool_id)
                 elif pending_verify_without_id:
                     pending_verify_without_id = False
-            elif t == "text":
+            elif t == "text" and role == "assistant":
+                # Only the assistant's own reply counts, and only after the risky action.
                 if OVERRIDE.search(b.get("text", "") or ""):
-                    overridden = True
+                    last_override = i
             i += 1
 
-    if last_risky >= 0 and last_verify <= last_risky and not overridden:
+    if last_risky >= 0 and last_verify <= last_risky and last_override <= last_risky:
         block(
             "🚦 devmode gate: you performed a risky action (docker build/compose, .env, "
             "or a project pattern) and have NOT yet verified the end-to-end behavior after it.\n"

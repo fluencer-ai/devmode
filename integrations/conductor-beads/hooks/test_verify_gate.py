@@ -195,6 +195,20 @@ class VerifyGateTest(unittest.TestCase):
         ])
         self.assertAllowed(proc)
 
+    def test_verify_ok_before_the_risky_action_does_not_cover_it(self):
+        proc = self.run_gate([
+            msg_entry("assistant", text_block("Docs only. VERIFY-OK: docs only")),
+            msg_entry("assistant", tool_use("Bash", command="docker build -t app .")),
+        ])
+        self.assertBlocked(proc)
+
+    def test_verify_ok_in_user_text_does_not_count(self):
+        proc = self.run_gate([
+            msg_entry("assistant", tool_use("Bash", command="docker build -t app .")),
+            msg_entry("user", text_block("what does VERIFY-OK: mean?")),
+        ])
+        self.assertBlocked(proc)
+
     # --- frictionless: no risky action at all ---
     def test_no_risky_action_allows(self):
         proc = self.run_gate([
