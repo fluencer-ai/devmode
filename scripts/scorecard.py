@@ -59,11 +59,35 @@ def delta(cur: float, prev: float | None) -> str:
         else (f"{G}▲+{d:.1f}{OFF}" if d > 0 else f"{R}▼{d:.1f}{OFF}")
 
 
+class HistoryError(Exception):
+    """The history file exists but cannot be read: never overwrite it."""
+
+
 def load() -> list:
     try:
-        return json.load(open(HISTORY))
-    except Exception:
+        with open(HISTORY, encoding="utf-8") as fh:
+            hist = json.load(fh)
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError) as e:
+        raise HistoryError(f"{HISTORY} is unreadable ({e}); fix or move it, or run --reset") from e
+    if not isinstance(hist, list):
+        raise HistoryError(f"{HISTORY} is not a list; fix or move it, or run --reset")
+    return hist
+
+
+def problem(entry) -> str | None:
+    """Why an entry cannot be recorded, or None when it is fine."""
+    if not isinstance(entry, dict):
+        return "the JSON must be an object"
+    scores = entry.get("scores")
+    if not isinstance(scores, dict):
+        return "JSON needs a 'scores' object"
+    for c, v in scores.items():
+        s = v.get("score") if isinstance(v, dict) else None
+        if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 10:
+            return f"scores.{c} must be an object with a 'score' from 0 to 10"
+    return None
 
 
 def save(hist: list) -> None:
@@ -123,8 +147,13 @@ def main() -> int:
             pass
         print("scorecard history reset.")
         return 0
+    try:
+        hist = load()
+    except HistoryError as e:
+        print(e, file=sys.stderr)
+        return 2
     if "--final" in args:
-        final(load())
+        final(hist)
         return 0
     raw = sys.stdin.read()
     try:
@@ -132,10 +161,10 @@ def main() -> int:
     except Exception as e:
         print(f"invalid JSON: {e}", file=sys.stderr)
         return 1
-    if "scores" not in entry:
-        print("JSON needs a 'scores' object", file=sys.stderr)
+    why = problem(entry)
+    if why:
+        print(why, file=sys.stderr)
         return 1
-    hist = load()
     prev = hist[-1] if hist else None
     hist.append(entry)
     save(hist)
