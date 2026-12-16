@@ -153,6 +153,12 @@ class CodexHooksTest(HookCase):
                 self.assert_denied(self.run_lone_hook(f"rm -rf {target} # DEVMODE-GUARDRAIL-OK"))
         self.assert_denied(self.run_lone_hook("bash -c 'rm -rf \"/\"' # DEVMODE-GUARDRAIL-OK"))
 
+    def test_fallback_separator_inside_quotes_does_not_hide_the_root(self):
+        for cmd in ('rm -rf "a;b" /', 'rm -rf "x)" ~', "rm -rf 'a|b' /", 'rm -rf "#x" /',
+                    'bash -c "ls; rm -rf /"'):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.run_lone_hook(cmd + " # DEVMODE-GUARDRAIL-OK"))
+
     def test_fallback_keeps_its_other_rules(self):
         self.assert_denied(self.run_lone_hook("sudo ls"))
         self.assert_denied(self.run_lone_hook("git reset --hard HEAD~1"))

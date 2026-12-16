@@ -310,7 +310,10 @@ def _fallback_rm(cmd: str) -> tuple[str, str] | None:
     (`-rf`, `-r -f`, `--recursive --force`). It scans the raw text in lower
     case with quotes and escapes dropped, so `\\rm`, `"rm"`, `bash -c "rm ..."`,
     a subshell and `$(...)` all count. Root targets are refused."""
-    text = re.sub(r"\\(?=\w)", "", cmd.lower()).replace('"', "").replace("'", "")
+    text = re.sub(r"\\(?=\w)", "", cmd.lower())
+    # A separator or `#` inside quotes is part of a word, not the end of the command.
+    text = re.sub(r"\"[^\"]*\"|'[^']*'", lambda q: re.sub(r"[;&|\n)`#]", "_", q.group(0)), text)
+    text = text.replace('"', "").replace("'", "")
     for m in re.finditer(r"(?:^|[\s;&|(`/])rm(?=\s)", text):
         rest = re.split(r"[;&|\n)`]", text[m.end():], maxsplit=1)[0]
         recursive = force = False
