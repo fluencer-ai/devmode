@@ -269,7 +269,9 @@ class PhaseGateTest(unittest.TestCase):
 
     def run_from_outside(self, proj, command):
         # cwd holds no .devmode and the project sits under CLAUDE_PROJECT_DIR,
-        # so only the path inside the Bash command can name the project.
+        # so only the path inside the Bash command can name the project. The
+        # session root is a repo (.git), the only kind of root that is trusted.
+        os.makedirs(os.path.join(self.dir, ".git"), exist_ok=True)
         elsewhere = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, elsewhere, True)
         self.env_extra = {"CLAUDE_PROJECT_DIR": self.dir}
