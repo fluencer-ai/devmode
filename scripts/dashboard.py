@@ -44,7 +44,19 @@ def load_json(root, name):
 
 
 def scorecard(root):
-    return load_json(root, "scorecard.json") or []
+    """The history, cleaned: only object entries, and only well-formed scores
+    (an entry may legitimately carry no scores, e.g. a phase note)."""
+    hist = load_json(root, "scorecard.json")
+    out = []
+    for e in hist if isinstance(hist, list) else []:
+        if not isinstance(e, dict):
+            continue
+        raw = e.get("scores") if isinstance(e.get("scores"), dict) else {}
+        scores = {c: v for c, v in raw.items()
+                  if isinstance(v, dict) and isinstance(v.get("score"), (int, float))
+                  and not isinstance(v.get("score"), bool)}
+        out.append({**e, "scores": scores})
+    return out
 
 
 SKIP_DIRS = {"archive", ".templates", "track"}  # scaffold/template dirs, not real tracks
@@ -326,12 +338,17 @@ ul{{margin:8px 0 0;padding-left:18px}} li{{margin:4px 0}}
 </body></html>"""
 
 
-def main():
-    args = [a for a in sys.argv[1:] if a != "-o"]
+def main(argv=None):
+    args = [a for a in (sys.argv[1:] if argv is None else argv) if a != "-o"]
+    argv_full = sys.argv if argv is None else ["dashboard.py", *argv]
     root = next((a for a in args if not a.endswith(".html")), ".")
-    out = next((sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "-o"),
+    out = next((argv_full[i + 1] for i, a in enumerate(argv_full) if a == "-o"),
                os.path.join(root, "devmode-dashboard.html"))
-    open(out, "w", encoding="utf-8").write(render(root))
+    page = render(root)  # render first: a failure must not truncate the old file
+    tmp = f"{out}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(page)
+    os.replace(tmp, out)
     print(f"dashboard written: {out}")
 
 
