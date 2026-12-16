@@ -91,15 +91,22 @@ def find_project(file_blobs, cwd):
 
 
 def inside_session(proj: str, cwd: str) -> bool:
-    """True when proj sits under the session's own folders (cwd or
+    """True when proj sits under the session's own project (cwd or
     CLAUDE_PROJECT_DIR). The transcript can name any folder the agent read,
-    so a project found only there is never trusted to run its own code."""
+    so a project found only there is never trusted to run its own code. A
+    root counts only when it is a project itself (it has .git or .devmode):
+    a session opened in /, the home folder or a plain folder of clones
+    trusts nothing below it."""
     real = os.path.realpath(proj)
+    plain = {os.path.realpath(os.sep), os.path.realpath(os.path.expanduser("~"))}
     for root in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")):
         if not root:
             continue
         root = os.path.realpath(root)
-        if real == root or real.startswith(root.rstrip(os.sep) + os.sep):
+        if root in plain or not any(os.path.exists(os.path.join(root, m))
+                                    for m in (".git", ".devmode")):
+            continue
+        if real == root or real.startswith(root + os.sep):
             return True
     return False
 

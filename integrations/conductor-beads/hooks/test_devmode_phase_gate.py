@@ -228,7 +228,26 @@ class PhaseGateTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(proj, "devmode-dashboard.html")),
                          "a dashboard.py outside cwd and CLAUDE_PROJECT_DIR must not run")
 
+    def test_a_session_root_that_is_not_a_project_trusts_nothing_below(self):
+        # A session opened in a plain folder (home, ~/Projects, /) holds clones
+        # the agent may only read: none of them gets to run its dashboard.py.
+        proj = self.make_project(os.path.join("clones", "repo"), self.WRITES_HTML)
+        proc = self.run_gate(self.touched(proj), cwd=self.dir)
+        self.assertAllowed(proc)
+        self.assertFalse(os.path.exists(os.path.join(proj, "devmode-dashboard.html")))
+
+    def test_root_and_home_are_never_a_session_root(self):
+        sys.path.insert(0, HERE)
+        try:
+            import devmode_phase_gate as gate
+        finally:
+            sys.path.remove(HERE)
+        self.assertFalse(gate.inside_session(os.path.join(self.dir, "x"), os.sep))
+        self.assertFalse(gate.inside_session(os.path.join(os.path.expanduser("~"), "x"),
+                                             os.path.expanduser("~")))
+
     def test_dashboard_of_a_project_under_the_session_still_refreshes(self):
+        os.makedirs(os.path.join(self.dir, ".git"))  # the session root is a repo
         proj = self.make_project(os.path.join("workspaces", "exp"), self.WRITES_HTML)
         proc = self.run_gate(self.touched(proj), cwd=self.dir)
         self.assertAllowed(proc)
