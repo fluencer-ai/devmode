@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -169,19 +170,45 @@ class _AnyOf:
         return any(r.search(text) for r in self.res)
 
 
+def _private_dir(path: str) -> bool:
+    """A real directory (not a symlink) that only this user can write to."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    if hasattr(os, "getuid"):
+        return st.st_uid == os.getuid() and not st.st_mode & 0o022
+    return True
+
+
 def _state_path(data: dict[str, Any], root: str) -> str:
+    """Where this session's gate state lives, or "" when that place is not safe.
+    The shared temp dir is writable by every user on the machine, so the default
+    dir is per user, private, and refused if someone else planted it."""
     base = os.environ.get("DEVMODE_CODEX_HOOK_STATE_DIR")
     if not base:
-        base = os.path.join(tempfile.gettempdir(), "devmode-codex-hooks")
+        uid = os.getuid() if hasattr(os, "getuid") else "user"
+        base = os.path.join(tempfile.gettempdir(), f"devmode-codex-hooks-{uid}")
     session = str(data.get("session_id") or "no-session")
     digest = hashlib.sha256(f"{root}\0{session}".encode("utf-8")).hexdigest()[:24]
-    os.makedirs(base, exist_ok=True)
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+    except OSError:
+        return ""
+    if not _private_dir(base):
+        return ""
     return os.path.join(base, f"{digest}.json")
 
 
 def _load_state(path: str) -> dict[str, Any]:
     try:
-        with open(path, encoding="utf-8") as fh:
+        # O_NOFOLLOW: never read state through a planted symlink.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            if os.path.islink(path):  # hosts without O_NOFOLLOW
+                raise OSError("state path is a symlink")
             data = json.load(fh)
         if isinstance(data, dict):
             data.setdefault("seq", 0)
@@ -195,13 +222,23 @@ def _load_state(path: str) -> dict[str, Any]:
 
 
 def _save_state(path: str, state: dict[str, Any]) -> None:
+    """Write via a fresh temp file (O_EXCL, so never through a planted link) and
+    an atomic rename; refuse a state path that is itself a symlink."""
+    if not path or os.path.islink(path):
+        return
     try:
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd, tmp = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=os.path.dirname(path))
+    except Exception:
+        return
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(state, fh)
         os.replace(tmp, path)
     except Exception:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _bump(state: dict[str, Any]) -> int:
