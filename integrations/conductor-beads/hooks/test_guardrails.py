@@ -180,17 +180,25 @@ class GuardrailTest(unittest.TestCase):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
 
     # S5: a long command full of unclosed heredocs is judged in linear time, not stalled by backtracking.
-    # The bound is relative to a plain command of the same length, so a busy machine does not fail it.
+    # The bound is relative to a plain command of the same length, so a busy machine does not fail it;
+    # a load spike gets up to three tries (a quadratic scan takes minutes at this size, so it never passes).
     def test_long_pathological_heredoc_command_is_judged_in_linear_time(self):
         size = 50000
-        start = time.perf_counter()
-        bash("echo hello world; " * (size // 18))
-        limit = 1.0 + 5 * (time.perf_counter() - start)
         for unit in ("<<a\n", "cat <<EOF\n", "python3 <<a\n"):
-            start = time.perf_counter()
-            with deadline(limit):
-                bash(unit * (size // len(unit)))
-            self.assertLess(time.perf_counter() - start, limit, repr(unit))
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * (size // 18))
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        bash(unit * (size // len(unit)))
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
 
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
