@@ -72,7 +72,9 @@ def tracks(root):
 
 
 def overall_of(entry):
-    return round(sum(entry["scores"].get(c, {}).get("score", 0) for c in CRITERIA) / 5, 1)
+    """Average of the criteria present, as scorecard.py and the resume hint do."""
+    vals = [entry["scores"][c]["score"] for c in CRITERIA if c in entry["scores"]]
+    return round(sum(vals) / len(vals), 1) if vals else 0.0
 
 
 def band(x):
