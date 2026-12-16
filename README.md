@@ -20,7 +20,7 @@ surfaces.
 **v2 is lean by default.** Only the `/devmode` router and its orchestrator sit
 in the per-turn listing; the 32 skills are hidden and read by path when a phase
 needs them. That is about 110 tokens a turn on Claude Code instead of
-~6,200, and about 50 on Codex and Antigravity (measured with `./setup --report`). See [`CHANGELOG.md`](CHANGELOG.md).
+~6,200, about 105 on Codex and about 50 on Antigravity (measured with `./setup --report`). See [`CHANGELOG.md`](CHANGELOG.md).
 
 📖 **Manual:** the complete usage guide is [`MANUAL.md`](MANUAL.md).
 🇧🇷 **Português:** a mesma íntegra em PT-BR está em [`MANUAL-PT-BR.md`](MANUAL-PT-BR.md).
