@@ -349,6 +349,30 @@ def _fallback_runs_sudo(cmd: str) -> bool:
     return False
 
 
+# git options that take a value, lower case (`-C dir` reads as `-c dir`).
+_FALLBACK_GIT_VALUE_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+def _fallback_force_push(cmd: str) -> bool:
+    """R02 for the fallback: a force flag (`--force*`, a short cluster with `f`, `+refspec`) among the
+    arguments of `git ... push`, read in _fallback_text up to the end of that command, so `git -C dir push -f`
+    and `"git" push -f` count and `git push && tar -xzf a.tgz` does not."""
+    text = _fallback_text(cmd.replace("\\\n", " "))  # a line continuation does not end the command
+    for m in re.finditer(r"(?:^|[\s;&|(`/])git(?=\s)", text):
+        words = re.split(r"[;&|\n)`]", text[m.end():], maxsplit=1)[0].split()
+        i = 0
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in _FALLBACK_GIT_VALUE_OPTS else 1
+        if i >= len(words) or words[i] != "push":
+            continue
+        for arg in words[i + 1:]:
+            if arg.startswith("#"):
+                break
+            if arg.startswith("--force") or re.fullmatch(r"-[a-z]*f[a-z]*", arg) or (arg.startswith("+") and len(arg) > 1):
+                return True
+    return False
+
+
 def _fallback_rm(cmd: str) -> tuple[str, str] | None:
     """R05 for the fallback: a recursive force delete in any flag spelling
     (`-rf`, `-r -f`, `--recursive --force`). It scans _fallback_text, so `\\rm`,
@@ -388,7 +412,7 @@ def _fallback_evaluate(tool_name: str, tool_input: dict[str, Any]) -> tuple[str,
         low = cmd.lower()
         if re.search(r"(^|[\s;&|(`])sudo\s", cmd) or _fallback_runs_sudo(cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
-        if re.search(r"\bgit\s+push\b", low) and re.search(r"(--force(\b|=)|\s-[a-z]*f[a-z]*\b|\s\+\w)", low):
+        if _fallback_force_push(cmd):
             return "deny", "R02: refuse force-push"
         if "--no-verify" in low or "--no-gpg-sign" in low:
             return "deny", "R03: refuse hook bypass"

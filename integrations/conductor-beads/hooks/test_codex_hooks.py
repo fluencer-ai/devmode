@@ -2,6 +2,7 @@
 
 Run: python3 -m unittest test_codex_hooks
 """
+import importlib.util
 import json
 import os
 import re
@@ -18,6 +19,14 @@ HOOK = os.path.join(HERE, "codex_hooks.py")
 MEMORY = next((p for p in (os.path.join(HERE, "..", "..", "..", "scripts", "memory.py"),
                            os.path.join(HERE, "..", "..", ".devmode", "memory.py"))
                if os.path.isfile(p)), None)
+
+
+def load_adapter():
+    """The adapter as a module, to judge its fallback rules directly."""
+    spec = importlib.util.spec_from_file_location("codex_hooks_under_test", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class HookCase(unittest.TestCase):
@@ -273,6 +282,20 @@ class CodexHooksTest(HookCase):
             with self.subTest(cmd=cmd):
                 self.assert_denied(self.run_lone_hook(cmd))
         self.assert_allowed(self.run_lone_hook("git push -u origin main"))
+
+    def test_fallback_judges_only_the_git_push_segment(self):
+        # R02 reads the arguments of `git ... push`, not the rest of the line.
+        fallback = load_adapter()._fallback_evaluate
+        for cmd in ("git -C repo push -f", '"git" push -f', "/usr/bin/git push -uf origin main",
+                    "git --git-dir=.g push --force", "git -c a=b push origin +main", "ls; git push -f",
+                    'bash -c "git push -f"', "git push -f\nls"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(fallback("Bash", {"command": cmd})[0], "deny")
+        for cmd, decision in (("git push origin main && tar -xzf a.tgz", "allow"), ("git push -u origin main", "allow"),
+                              ("git push origin main; ls -f", "allow"), ("git push | tee -f log", "allow"),
+                              ("git push && rm -rf dist", "ask"), ("git pull -f", "allow")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(fallback("Bash", {"command": cmd})[0], decision)
 
     def test_fallback_allows_sudo_as_an_operand(self):
         for cmd in ("file /usr/bin/sudo && echo ok", "ls -l /usr/bin/sudo | head"):
