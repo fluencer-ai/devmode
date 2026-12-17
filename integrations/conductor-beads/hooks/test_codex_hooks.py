@@ -4,6 +4,7 @@ Run: python3 -m unittest test_codex_hooks
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -83,10 +84,22 @@ class CodexHooksTest(HookCase):
     def prompt(self, text):
         return self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": text})
 
+    def approval_id(self, proc):
+        """The short action id the deny shows the user (`DEVMODE-GUARDRAIL-OK <id>`)."""
+        m = re.search(r"DEVMODE-GUARDRAIL-OK ([0-9a-f]{8})\b", proc.stdout)
+        self.assertIsNotNone(m, proc.stdout)
+        return m.group(1)
+
+    def deny_and_get_id(self, command):
+        proc = self.pre_bash(command)
+        self.assert_denied(proc)
+        return self.approval_id(proc)
+
     def test_pretool_maps_ask_to_deny(self):
         proc = self.pre_bash("rm -rf ~/devmode-test-build")
         self.assert_denied(proc)
-        self.assertIn("DEVMODE-GUARDRAIL-OK", proc.stdout)  # tells the agent how the user approves
+        self.approval_id(proc)  # tells the agent how the user approves, with the action's id
+        self.assertIn("without this id", proc.stdout)
 
     def test_marker_written_by_the_model_does_not_approve(self):
         for cmd in ("rm -rf ~/devmode-test-build # DEVMODE-GUARDRAIL-OK",
@@ -100,30 +113,56 @@ class CodexHooksTest(HookCase):
 
     def test_user_prompt_approves_the_denied_command_once(self):
         cmd = "rm -rf ~/devmode-test-build"
-        self.assert_denied(self.pre_bash(cmd))
-        self.prompt("ok, go ahead: DEVMODE-GUARDRAIL-OK")
+        aid = self.deny_and_get_id(cmd)
+        self.prompt(f"ok, go ahead: DEVMODE-GUARDRAIL-OK {aid}")
         self.assert_allowed(self.pre_bash(cmd))
         self.assert_denied(self.pre_bash(cmd))  # one-shot
 
     def test_user_approval_covers_only_the_denied_command(self):
-        self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build"))
-        self.prompt("DEVMODE-GUARDRAIL-OK")
+        aid = self.deny_and_get_id("rm -rf ~/devmode-test-build")
+        self.prompt(f"DEVMODE-GUARDRAIL-OK {aid}")
         self.assert_denied(self.pre_bash("git reset --hard HEAD~1"))
         self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build # DEVMODE-GUARDRAIL-OK"))
 
     def test_user_approval_expires_at_the_next_prompt(self):
         cmd = "rm -rf ~/devmode-test-build"
-        self.assert_denied(self.pre_bash(cmd))
-        self.prompt("DEVMODE-GUARDRAIL-OK")
+        aid = self.deny_and_get_id(cmd)
+        self.prompt(f"DEVMODE-GUARDRAIL-OK {aid}")
         self.prompt("actually, wait")
         self.assert_denied(self.pre_bash(cmd))
 
     def test_user_token_before_any_deny_approves_nothing(self):
         self.prompt("DEVMODE-GUARDRAIL-OK")
+        self.prompt("DEVMODE-GUARDRAIL-OK 0123abcd")
         self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build"))
 
+    def test_a_bare_token_approves_nothing(self):
+        cmd = "rm -rf ~/devmode-test-build"
+        self.deny_and_get_id(cmd)
+        self.prompt("ok, DEVMODE-GUARDRAIL-OK")
+        self.assert_denied(self.pre_bash(cmd))
+
+    def test_the_id_picks_one_of_several_denied_actions(self):
+        a, b = "git reset --hard HEAD~1", "rm -rf ~/devmode-test-build"
+        aid = self.deny_and_get_id(a)
+        bid = self.deny_and_get_id(b)
+        self.assertNotEqual(aid, bid)
+        self.prompt(f"run the git reset, DEVMODE-GUARDRAIL-OK {aid}")
+        self.assert_allowed(self.pre_bash(a))
+        self.assert_denied(self.pre_bash(b))
+        self.prompt(f"now the delete: DEVMODE-GUARDRAIL-OK {bid}")  # B is still pending a turn later
+        self.assert_allowed(self.pre_bash(b))
+
+    def test_only_the_last_eight_denied_actions_stay_pending(self):
+        ids = [self.deny_and_get_id(f"rm -rf ~/devmode-test-build-{i}") for i in range(9)]
+        self.prompt(f"DEVMODE-GUARDRAIL-OK {ids[0]} DEVMODE-GUARDRAIL-OK {ids[8]}")
+        self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build-0"))
+        self.assert_allowed(self.pre_bash("rm -rf ~/devmode-test-build-8"))
+
     def test_user_approval_never_lifts_a_deny(self):
-        self.assert_denied(self.pre_bash("sudo ls"))
+        proc = self.pre_bash("sudo ls")
+        self.assert_denied(proc)
+        self.assertNotIn("DEVMODE-GUARDRAIL-OK", proc.stdout)
         self.prompt("DEVMODE-GUARDRAIL-OK")
         self.assert_denied(self.pre_bash("sudo ls"))
 

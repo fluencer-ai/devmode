@@ -69,10 +69,12 @@ hatches. Each one is a conscious statement, never a routine bypass:
 - **`DEVMODE-GUARDRAIL-OK`** (the user's word, not yours): Codex has no
   interactive "ask", so the PreToolUse guardrail turns Claude's *ask* rules
   (destructive git, scoped `rm -rf`, reading a likely secret file, changing the
-  guard's own hook wiring) into a deny. Show the user the exact action and ask.
-  Only the user's own message containing that token approves it: once, for the
-  last denied action, until their next message. Then re-run the action
-  unchanged. The token in a command or in your own text approves nothing.
+  guard's own hook wiring) into a deny that carries a short action id. Show
+  the user the exact action and its id, and ask. Only the user's own message
+  containing `DEVMODE-GUARDRAIL-OK <id>` approves it: that one action, once,
+  until their next message (the last 8 denied actions stay approvable). Then
+  re-run the action unchanged. A bare token with no id, or the token in a
+  command or in your own text, approves nothing.
   The approval state sits in a folder your shell can reach
   (`devmode-codex-hooks`, `DEVMODE_CODEX_HOOK_STATE_DIR`): touching it needs
   the user too. Same-user state is a seat belt, not a hard boundary.

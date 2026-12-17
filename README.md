@@ -445,16 +445,17 @@ Codex uses `.codex/hooks/codex_hooks.py` as an adapter over the same gates.
 Project-local Codex hooks run only after the project is trusted and the hook
 definitions are trusted in `/hooks`. One behavior differs by necessity: Codex has
 no interactive *ask*, so the guardrail's ask-rules become a **deny** that only
-you can lift: the agent shows you the action, and you approve it by sending a
-message that contains `DEVMODE-GUARDRAIL-OK`. That approves the last denied
-action once, until your next message; the agent then re-runs it unchanged. The
-token in a command or in the agent's own text approves nothing. The approval
-state lives in a folder the agent's shell can reach, so a command or file edit
-that touches it (`devmode-codex-hooks`, `DEVMODE_CODEX_HOOK_STATE_DIR`) needs
-you too (R08). It runs as the same user, so this is a seat belt, not a hard
-boundary. The deny-only
-rules (`sudo`, force-push, `--no-verify`, `rm -rf /`, secret writes) have no
-override on either host.
+you can lift: the agent shows you the action and its short id, and you approve
+it by sending a message that contains `DEVMODE-GUARDRAIL-OK <id>`. That
+approves that one action once, until your next message (the last 8 denied
+actions stay approvable); the agent then re-runs it unchanged. A bare token
+with no id, or the token in a command or in the agent's own text, approves
+nothing. The approval state lives in a folder the agent's shell can reach, so
+a command or file edit that touches it (`devmode-codex-hooks`,
+`DEVMODE_CODEX_HOOK_STATE_DIR`) needs you too (R08). It runs as the same user,
+so this is a seat belt, not a hard boundary. The deny-only rules (`sudo`,
+force-push, `--no-verify`, `rm -rf /`, secret writes) have no override on
+either host.
 
 ## The lab: workspaces & the Teamflow case study
 

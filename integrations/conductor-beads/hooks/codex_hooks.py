@@ -57,11 +57,13 @@ FAILED_RESULT_RE = re.compile(
     r"|\b[1-9]\d*\s+failed\b|\bcommand failed\b",
     re.IGNORECASE,
 )
-# Codex has no interactive "ask": an ask becomes a deny that only the user can lift. The token counts in
-# the USER's prompt (UserPromptSubmit), never in a command or in the agent's text, and it approves only the
-# last denied action, once, until the next prompt. See _pre_tool_use and _user_prompt_submit.
+# Codex has no interactive "ask": an ask becomes a deny that only the user can lift. The deny shows a short
+# id of the action; `DEVMODE-GUARDRAIL-OK <id>` in the USER's prompt (UserPromptSubmit), never in a command
+# or in the agent's text, approves that one action, once, until the next prompt. A bare token approves
+# nothing. The last PENDING_MAX denied actions stay pending. See _pre_tool_use and _user_prompt_submit.
 GUARDRAIL_OVERRIDE = "DEVMODE-GUARDRAIL-OK"
-GUARDRAIL_OVERRIDE_RE = re.compile(re.escape(GUARDRAIL_OVERRIDE), re.IGNORECASE)
+GUARDRAIL_APPROVAL_RE = re.compile(re.escape(GUARDRAIL_OVERRIDE) + r"\s+([0-9a-f]{8})(?![0-9a-f])", re.IGNORECASE)
+PENDING_MAX = 8
 # The approval state lives in a folder the agent's own shell can write (same user), so touching it is
 # guard wiring: it needs the user, like an edit to the hook settings. A seat belt, not a hard boundary.
 STATE_DIR_ENV = "DEVMODE_CODEX_HOOK_STATE_DIR"
@@ -464,6 +466,13 @@ def _action_id(tool_name: str, tool_input: dict[str, Any]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def _action_ids(value: Any) -> list[str]:
+    """A list of action ids from the state; anything else (an older state's single string) is []."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)]
+
+
 def _pre_tool_use(data: dict[str, Any], root: str, state_path: str) -> int:
     tool_name = str(data.get("tool_name") or "")
     tool_input = _tool_input(data)
@@ -473,17 +482,21 @@ def _pre_tool_use(data: dict[str, Any], root: str, state_path: str) -> int:
     if decision == "ask":
         state = _load_state(state_path)
         action = _action_id(tool_name, tool_input)
-        if state.get("approved") == action:  # the user's own prompt approved this exact action
-            state.pop("approved", None)
+        approved = _action_ids(state.get("approved"))
+        if action in approved:  # the user's own prompt named this exact action
+            approved.remove(action)
+            state["approved"] = approved
             _save_state(state_path, state)
             return _allow()
-        state["pending"] = action
+        pending = [a for a in _action_ids(state.get("pending")) if a != action] + [action]
+        state["pending"] = pending[-PENDING_MAX:]
         _save_state(state_path, state)
+        short = action[:8]
         return _pretool_deny(
             "devmode guardrail requires the user's confirmation before this action: "
-            f"{reason}. Show the user this exact action and ask. To approve, the user sends a message "
-            f"containing {GUARDRAIL_OVERRIDE}; then rerun the same action unchanged. The token in a "
-            "command or in your own text does not count."
+            f"{reason}. Show the user this exact action and its id {short}, and ask. To approve it, the "
+            f"user sends a message containing {GUARDRAIL_OVERRIDE} {short}; then rerun the same action "
+            "unchanged. The token without this id, in a command, or in your own text approves nothing."
         )
     return _pretool_deny(f"devmode guardrail blocked this action: {reason}")
 
@@ -577,11 +590,18 @@ def _user_prompt_submit(data: dict[str, Any], state_path: str) -> int:
         "devmode_full": _is_full_devmode_prompt(prompt),
         "orchestrator_seen": False,
     }
-    # A guardrail approval lives for one prompt: the user's token approves the last denied action.
+    # A guardrail approval lives for one prompt: `DEVMODE-GUARDRAIL-OK <id>` approves the one pending action
+    # with that id. An id that matches no pending action, or more than one, approves nothing.
     state.pop("approved", None)
-    pending = state.pop("pending", None)
-    if pending and GUARDRAIL_OVERRIDE_RE.search(prompt):
-        state["approved"] = pending
+    pending = _action_ids(state.get("pending"))
+    approved = []
+    for short in {m.group(1).lower() for m in GUARDRAIL_APPROVAL_RE.finditer(prompt)}:
+        hits = [a for a in pending if a.startswith(short)]
+        if len(hits) == 1:
+            approved.append(hits[0])
+    state["pending"] = [a for a in pending if a not in approved]
+    if approved:
+        state["approved"] = approved
     _trim_turns(state)
     _save_state(state_path, state)
     return _allow()
