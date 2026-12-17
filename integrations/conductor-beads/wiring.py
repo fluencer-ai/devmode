@@ -7,8 +7,11 @@ drift. Each command is one small, idempotent edit of one project file:
   validate-json PATH                    exit 1 if PATH exists and is not JSON
   claude-gates PATH [--no-session]      wire the Claude gates (+ SessionStart)
   check-claude-gates PATH [--no-session]  exit 0 only if every gate is wired
-  session-hook PATH                     wire only the SessionStart memory hook
+  session-hook PATH [--no-session]      wire only the SessionStart memory hook
   codex-hooks PATH [--no-session]       wire the Codex adapter's events
+
+--no-session (install --no-session-hook) also takes devmode's own SessionStart
+entry out again, matched by its exact command; every other hook stays.
   codex-config TEMPLATE PATH            merge the devmode keys into config.toml
   beads-off PATH                        set conductor/beads.json enabled:false
   inside ROOT PATH                      exit 0 if PATH's real path is in ROOT
@@ -53,6 +56,36 @@ def wired(hooks, event, command):
     return any(h.get("command") == command for g in hooks.get(event, []) for h in g.get("hooks", []))
 
 
+def unwire(path, hooks, event, command):
+    """Drop the handlers whose command is exactly devmode's, then any group or
+    event left empty by that. A user hook, even one in the same group or with a
+    similar command, is never touched. -> True when something was removed."""
+    groups = hooks.get(event)
+    if not isinstance(groups, list):
+        return False
+    removed = False
+    kept_groups = []
+    for group in groups:
+        handlers = group.get("hooks", []) if isinstance(group, dict) else []
+        kept = [h for h in handlers if not (isinstance(h, dict) and h.get("command") == command)]
+        if len(kept) == len(handlers):
+            kept_groups.append(group)
+            continue
+        removed = True
+        if kept:
+            group["hooks"] = kept
+            kept_groups.append(group)
+    if not removed:
+        return False
+    if kept_groups:
+        hooks[event] = kept_groups
+    else:
+        del hooks[event]
+    shown = os.path.join(os.path.basename(os.path.dirname(path)), os.path.basename(path))
+    print("  removed devmode's %s hook from %s (--no-session-hook)" % (event, shown))
+    return True
+
+
 def claude_gates(path, session=True):
     data = load_json(path)
     hooks = data.setdefault("hooks", {})
@@ -67,6 +100,8 @@ def claude_gates(path, session=True):
         start = hooks.setdefault("SessionStart", [])
         if not wired(hooks, "SessionStart", SESSION):
             start.append({"hooks": [{"type": "command", "command": SESSION}]})
+    else:
+        unwire(path, hooks, "SessionStart", SESSION)
     save_json(path, data)
 
 
@@ -88,8 +123,15 @@ def check_claude_gates(path, session=True):
     return 0 if all(any(n in f for f in found) for n in need) else 1
 
 
-def session_hook(path):
+def session_hook(path, session=True):
     data = load_json(path)
+    if not session:
+        # Off: only ever remove, and leave the file byte for byte when there is
+        # nothing of devmode's in it (or no file at all).
+        if unwire(path, data.get("hooks") if isinstance(data.get("hooks"), dict) else {},
+                  "SessionStart", SESSION):
+            save_json(path, data)
+        return
     start = data.setdefault("hooks", {}).setdefault("SessionStart", [])
     if not wired(data["hooks"], "SessionStart", SESSION):
         start.append({"hooks": [{"type": "command", "command": SESSION}]})
@@ -118,6 +160,8 @@ def codex_hooks(path, session=True):
     if session:
         ensure("SessionStart", "startup|resume|clear|compact",
                statusMessage="Loading devmode resume context", additionalContextLimit=5000)
+    else:
+        unwire(path, hooks, "SessionStart", CODEX)
     ensure("UserPromptSubmit")
     ensure("PreToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit",
            statusMessage="Checking devmode guardrails")
@@ -377,7 +421,7 @@ def main(argv):
         elif command == "check-claude-gates" and len(args) == 1:
             return check_claude_gates(args[0], session)
         elif command == "session-hook" and len(args) == 1:
-            session_hook(args[0])
+            session_hook(args[0], session)
         elif command == "codex-hooks" and len(args) == 1:
             codex_hooks(args[0], session)
         elif command == "codex-config" and len(args) == 2:

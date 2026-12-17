@@ -260,6 +260,74 @@ class SharedWiringTests(InstallerCase):
         self.assertEqual("{ not json\n", settings.read_text(encoding="utf-8"))
 
 
+class SessionHookOffTests(InstallerCase):
+    """Re-running install with --no-session-hook must take devmode's own
+    SessionStart entry out again, not only report it off. Every other hook,
+    a look-alike included, stays exactly where the user put it."""
+
+    LOOKALIKE = 'python3 "$CLAUDE_PROJECT_DIR/tools/session_resume.py"'
+
+    def user_settings(self) -> dict:
+        settings = json.loads(json.dumps(CUSTOM_SETTINGS))
+        settings["hooks"]["SessionStart"] = [command_group("custom-start"), command_group(self.LOOKALIKE)]
+        return settings
+
+    def session_commands(self, settings: dict) -> list[str]:
+        return [h["command"] for g in settings["hooks"].get("SessionStart", []) for h in g["hooks"]]
+
+    def test_rerun_without_gates_removes_only_devmode_session_hook(self) -> None:
+        self.write(".claude/settings.json", json.dumps(self.user_settings()))
+        self.install()
+        self.assertIn(CLAUDE % "session_resume.py",
+                      self.session_commands(json.loads(self.read(".claude/settings.json"))))
+
+        proc = self.install("--no-session-hook")
+
+        self.assertEqual(json.dumps(self.user_settings(), indent=2), self.read(".claude/settings.json"))
+        self.assertIn("memory hook: off", proc.stdout)
+        self.assertIn("removed", proc.stdout)
+
+        again = self.install("--no-session-hook")
+        self.assertEqual(json.dumps(self.user_settings(), indent=2), self.read(".claude/settings.json"))
+        self.assertNotIn("removed", again.stdout)
+        self.update()
+        self.assertEqual(json.dumps(self.user_settings(), indent=2), self.read(".claude/settings.json"))
+
+    def test_rerun_with_gates_removes_devmode_session_hooks_on_both_hosts(self) -> None:
+        self.write(".claude/settings.json", json.dumps(self.user_settings()))
+        self.install("--with-guardrails")
+
+        self.install("--with-guardrails", "--no-session-hook")
+
+        settings = json.loads(self.read(".claude/settings.json"))
+        self.assertEqual(["custom-start", self.LOOKALIKE], self.session_commands(settings))
+        self.wiring("check-claude-gates", str(self.project / ".claude/settings.json"), "--no-session")
+        codex = json.loads(self.read(".codex/hooks.json"))
+        self.assertNotIn("SessionStart", codex["hooks"])
+        self.assertIn("Stop", codex["hooks"], "the other Codex gates stay wired")
+
+        before = (self.read(".claude/settings.json"), self.read(".codex/hooks.json"))
+        self.install("--with-guardrails", "--no-session-hook")
+        self.update()
+        self.assertEqual(before, (self.read(".claude/settings.json"), self.read(".codex/hooks.json")))
+
+    def test_shared_group_keeps_the_user_hook(self) -> None:
+        settings = self.write(".claude/settings.json", json.dumps({"hooks": {"SessionStart": [
+            {"matcher": "startup", "hooks": [
+                {"type": "command", "command": "custom-start"},
+                {"type": "command", "command": CLAUDE % "session_resume.py"},
+            ]},
+        ]}}))
+
+        self.wiring("session-hook", str(settings), "--no-session")
+
+        self.assertEqual(
+            {"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [
+                {"type": "command", "command": "custom-start"}]}]}},
+            json.loads(settings.read_text(encoding="utf-8")),
+        )
+
+
 STAMP = r"\d{8}T\d{6}Z"
 
 

@@ -544,6 +544,9 @@ fi
 if [ "$GUARDRAILS" -eq 0 ]; then
   step "Wiring the session memory hook"
   if grep -qx off "$PROJECT_DIR/.devmode/session-hook" 2>/dev/null; then
+    # A re-run with --no-session-hook takes out the entry an earlier run wired
+    # (only devmode's own, matched by its exact command).
+    unwire_session_hook "$PROJECT_DIR/.claude/settings.json"
     info "session memory hook off (--no-session-hook); run: python3 .devmode/memory.py prime"
     SESSION_HOOK_STATUS=" · memory hook: off"
   elif [ "$HAVE_PY3" -eq 0 ]; then

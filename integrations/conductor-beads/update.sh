@@ -460,6 +460,10 @@ if [ "$CLAUDE_DEVMODE_HOOKS" -eq 0 ] && [ -d "$P/conductor" ] && command -v pyth
     python3 "$WIRING" session-hook "$P/.claude/settings.json" && ok "SessionStart memory hook wired in settings.json" || err "FAILED to wire the memory hook in settings.json; fix it by hand"
     fi
   fi
+elif [ "$CLAUDE_DEVMODE_HOOKS" -eq 0 ] && [ "$SESSION_OFF" -eq 1 ]; then
+  # Off: an entry an older install left behind comes out (with the gates,
+  # claude-gates --no-session above already did this).
+  unwire_session_hook "$P/.claude/settings.json"
 fi
 
 # 6b. Migrate an opted-in Claude gate installation to Codex, or refresh an

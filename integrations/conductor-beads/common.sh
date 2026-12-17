@@ -87,6 +87,19 @@ validate_json_file() {
   python3 "$WIRING" validate-json "$1"
 }
 
+# unwire_session_hook <settings.json>: with the memory hook off, remove devmode's
+# own SessionStart entry if an earlier run wired it. Every other hook stays; an
+# absent file, invalid JSON or a file behind an outside link is left as it is.
+unwire_session_hook() {
+  [ -f "$1" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  write_allowed "$1" || return 0
+  python3 "$WIRING" session-hook "$1" --no-session ||
+    printf '%s!%s the memory hook entry in %s was left as it is (fix the JSON, then re-run)\n' \
+      $'\033[33m' $'\033[0m' "${1#"$DEVMODE_TARGET"/}"
+  return 0
+}
+
 # A pointer is only non-destructive when its target is actually a devmode
 # adapter. Exact templates, recognizable devmode adapters, and already-managed
 # adapters are safe; an unrelated same-name file is not.
