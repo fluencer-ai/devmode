@@ -45,6 +45,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATES_DIR="$SCRIPT_DIR/templates"
 DEVMODE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=common.sh
+. "$SCRIPT_DIR/common.sh"
 CONDUCTOR_BEADS_REPO="${CONDUCTOR_BEADS_REPO:-https://github.com/NguyenSiTrung/Conductor-Beads.git}"
 
 # --- pretty output -----------------------------------------------------------
@@ -82,6 +84,7 @@ done
 [ -n "$PROJECT_DIR" ] || { err "missing <project-dir>"; usage 1; }
 mkdir -p "$PROJECT_DIR"
 PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+DEVMODE_TARGET="$PROJECT_DIR"
 
 info "devmode base:   $DEVMODE_ROOT"
 info "project target: $PROJECT_DIR"
@@ -135,33 +138,6 @@ copy_tree() {
   mkdir -p "$(dirname "$dst")"
   cp -R "$src" "$dst"
   mark_managed "${dst#"$PROJECT_DIR"/}/"
-}
-
-validate_json_file() {
-  local path="$1"
-  [ -f "$path" ] || return 0
-  python3 - "$path" <<'PY'
-import json, sys
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as handle:
-        json.load(handle)
-except Exception as error:
-    print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-    raise SystemExit(1)
-PY
-}
-
-# A pointer is only non-destructive when its target is actually a devmode
-# adapter. Refuse an unrelated same-name file before creating the ownership
-# manifest or writing any project asset.
-adapter_target_is_safe() {
-  local adapter="$1" template="$2" marker="$3" rel="${1#"$PROJECT_DIR"/}"
-  [ ! -e "$adapter" ] && return 0
-  cmp -s "$template" "$adapter" && return 0
-  grep -Fq "$marker" "$adapter" 2>/dev/null && return 0
-  grep -Fqx "$rel" "$PROJECT_DIR/.devmode/managed-files" 2>/dev/null && return 0
-  return 1
 }
 
 # Claude Code and Codex discover repo skills from different roots. Keep one
@@ -271,11 +247,10 @@ if [ -e "$AGENTS_DST" ] && [ "$FORCE" -eq 0 ]; then
     ok "devmode-owned AGENTS.md already installed"
   else
     copy_template "$TEMPLATES_DIR/AGENTS.md" "$PROJECT_DIR/AGENTS.devmode.md"
-    if grep -q '<!-- devmode: Codex base process;' "$AGENTS_DST" 2>/dev/null; then
-      ok "project AGENTS.md already points at AGENTS.devmode.md (left untouched)"
-    else
-      printf '\n<!-- devmode: Codex base process; project instructions above take precedence -->\n## devmode for Codex\nBefore non-trivial Codex work, read `AGENTS.devmode.md`; it maps the devmode Claude Code setup to Codex without replacing this file.\n' >> "$AGENTS_DST"
+    if append_agents_pointer "$AGENTS_DST"; then
       ok "kept your AGENTS.md; appended one Codex pointer -> AGENTS.devmode.md (non-destructive)"
+    else
+      ok "project AGENTS.md already points at AGENTS.devmode.md (left untouched)"
     fi
   fi
 else
@@ -456,48 +431,11 @@ elif [ "$GUARDRAILS" -eq 1 ]; then
   # Idempotently merge the PreToolUse guardrail + Stop verify/phase gates + the SessionStart warm-resume
   # (unless the memory hook is off) into settings.json
   WIRED=0
-  DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$PROJECT_DIR/.claude/settings.json" <<'PY' && WIRED=1 || WIRED=0
-import json, os, sys
-path = sys.argv[1]
-pre_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/guardrails.py"'
-stop_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/verify_gate.py"'
-phase_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/devmode_phase_gate.py"'
-session_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/session_resume.py"'
-data = {}
-if os.path.isfile(path):
-    try: data = json.load(open(path))
-    except Exception as error:
-        print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-        raise SystemExit(1)
-hooks = data.setdefault("hooks", {})
-pre = hooks.setdefault("PreToolUse", [])
-if not any(h.get("command") == pre_cmd for g in pre for h in g.get("hooks", [])):
-    pre.append({"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-                "hooks": [{"type": "command", "command": pre_cmd}]})
-stop = hooks.setdefault("Stop", [])
-for cmd in (stop_cmd, phase_cmd):
-    if not any(h.get("command") == cmd for g in stop for h in g.get("hooks", [])):
-        stop.append({"hooks": [{"type": "command", "command": cmd}]})
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    start = hooks.setdefault("SessionStart", [])
-    if not any(h.get("command") == session_cmd for g in start for h in g.get("hooks", [])):
-        start.append({"hooks": [{"type": "command", "command": session_cmd}]})
-json.dump(data, open(path, "w"), indent=2)
-PY
+  SESSION_FLAG=""
+  if [ "$SESSION_OFF" -eq 1 ]; then SESSION_FLAG="--no-session"; fi
+  python3 "$WIRING" claude-gates "$PROJECT_DIR/.claude/settings.json" $SESSION_FLAG && WIRED=1 || WIRED=0
   # Prove the wiring landed instead of announcing gates that may not exist.
-  if [ "$WIRED" -eq 1 ] && DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$PROJECT_DIR/.claude/settings.json" <<'VERIFY'
-import json, os, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-h = d.get("hooks", {})
-found = {c.get("command", "") for ev in h.values() for g in ev for c in g.get("hooks", [])}
-need = ["guardrails.py", "verify_gate.py", "devmode_phase_gate.py"]
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    need.append("session_resume.py")
-sys.exit(0 if all(any(n in f for f in found) for n in need) else 1)
-VERIFY
+  if [ "$WIRED" -eq 1 ] && python3 "$WIRING" check-claude-gates "$PROJECT_DIR/.claude/settings.json" $SESSION_FLAG
   then
     if [ "$SESSION_OFF" -eq 1 ]; then
       ok "wired + verified in .claude/settings.json: PreToolUse guardrail, Stop verify/phase gates (SessionStart memory hook off: --no-session-hook)"
@@ -519,39 +457,7 @@ VERIFY
   fi
 
   CODEX_WIRED=0
-  DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$PROJECT_DIR/.codex/hooks.json" <<'PY' && CODEX_WIRED=1 || CODEX_WIRED=0
-import json, os, sys
-path = sys.argv[1]
-cmd = 'python3 "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.codex/hooks/codex_hooks.py"'
-data = {}
-if os.path.isfile(path):
-    try: data = json.load(open(path, encoding="utf-8"))
-    except Exception as error:
-        print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-        raise SystemExit(1)
-data.setdefault("description", "devmode Codex compatibility hooks.")
-hooks = data.setdefault("hooks", {})
-def ensure(event, matcher=None, **handler):
-    groups = hooks.setdefault(event, [])
-    for g in groups:
-        for h in g.get("hooks", []):
-            if h.get("command") == cmd:
-                if matcher is not None:
-                    g["matcher"] = matcher
-                h.update(handler)
-                return
-    group = {"hooks": [{"type": "command", "command": cmd, **handler}]}
-    if matcher is not None:
-        group["matcher"] = matcher
-    groups.append(group)
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    ensure("SessionStart", "startup|resume|clear|compact", statusMessage="Loading devmode resume context", additionalContextLimit=5000)
-ensure("UserPromptSubmit")
-ensure("PreToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit", statusMessage="Checking devmode guardrails")
-ensure("PostToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit|Agent|spawn_agent")
-ensure("Stop", None, timeout=30)
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
+  python3 "$WIRING" codex-hooks "$PROJECT_DIR/.codex/hooks.json" $SESSION_FLAG && CODEX_WIRED=1 || CODEX_WIRED=0
   if [ "$CODEX_WIRED" -eq 1 ]; then
     if [ "$SESSION_OFF" -eq 1 ]; then
       ok "wired Codex hooks in .codex/hooks.json: guardrails, verify/phase gates (SessionStart resume off)"
@@ -586,17 +492,7 @@ if [ "$GUARDRAILS" -eq 0 ]; then
     if ! grep -q '^"""devmode session-resume:' "$PROJECT_DIR/.claude/hooks/session_resume.py"; then
       warn "memory hook NOT wired: .claude/hooks/session_resume.py is not devmode's (left as it is)"
       SESSION_HOOK_STATUS=" · memory hook: NOT wired"
-    elif python3 - "$PROJECT_DIR/.claude/settings.json" <<'PY'
-import json, os, sys
-path = sys.argv[1]
-cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/session_resume.py"'
-data = json.load(open(path, encoding="utf-8")) if os.path.isfile(path) else {}
-start = data.setdefault("hooks", {}).setdefault("SessionStart", [])
-if not any(h.get("command") == cmd for g in start for h in g.get("hooks", [])):
-    start.append({"hooks": [{"type": "command", "command": cmd}]})
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
-    then
+    elif python3 "$WIRING" session-hook "$PROJECT_DIR/.claude/settings.json"; then
       ok "wired SessionStart memory hook in .claude/settings.json (primes .beads/memories.jsonl each session)"
       SESSION_HOOK_STATUS=" · memory hook: on"
     else
@@ -630,22 +526,7 @@ if [ "$BEADS" -eq 1 ] || [ "$BEADS_STEALTH" -eq 1 ]; then
     else
       BEADS_LIVE=0
       # Make the state on disk honest, so nothing downstream trusts a dead layer.
-      python3 - "$PROJECT_DIR/conductor/beads.json" <<'PY' || true
-import json, sys, os
-p = sys.argv[1]
-if os.path.isfile(p):
-    try:
-        d = json.load(open(p, encoding="utf-8"))
-    except Exception:
-        sys.exit(0)
-    if d.get("enabled") is True:
-        d["enabled"] = False
-        d.setdefault("_devmode", {})["disabled_reason"] = (
-            "beads_doctor found the memory layer not live at install time; set back "
-            "to true once `python3 .devmode/beads_doctor.py .` passes.")
-        json.dump(d, open(p, "w", encoding="utf-8"), indent=2)
-        print("  ! conductor/beads.json set enabled:false so it matches reality")
-PY
+      python3 "$WIRING" beads-off "$PROJECT_DIR/conductor/beads.json" || true
       warn "Continuing WITHOUT durable memory. Re-run the doctor after installing bd:"
       warn "  python3 .devmode/beads_doctor.py ."
     fi

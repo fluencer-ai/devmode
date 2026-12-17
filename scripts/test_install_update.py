@@ -1,0 +1,263 @@
+"""Installer and updater behavior: the shared wiring helper, --force backups,
+symlink containment and the Codex config merge.
+
+Every run happens in a temp project with HOME pointed at a temp dir, so no test
+can reach the real home folder.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LAYER = ROOT / "integrations" / "conductor-beads"
+INSTALL = LAYER / "install.sh"
+UPDATE = LAYER / "update.sh"
+WIRING = LAYER / "wiring.py"
+TEMPLATE_TOML = LAYER / "templates" / "codex.config.toml"
+
+CLAUDE = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/%s"'
+CODEX = 'python3 "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.codex/hooks/codex_hooks.py"'
+
+
+def command_group(command: str, matcher: str | None = None) -> dict:
+    group: dict = {}
+    if matcher is not None:
+        group["matcher"] = matcher
+    group["hooks"] = [{"type": "command", "command": command}]
+    return group
+
+
+def codex_group(matcher: str | None = None, **handler: object) -> dict:
+    group: dict = {"hooks": [{"type": "command", "command": CODEX, **handler}]}
+    if matcher is not None:
+        group["matcher"] = matcher
+    return group
+
+
+CUSTOM_SETTINGS = {
+    "permissions": {"allow": ["Bash(ls)"]},
+    "hooks": {
+        "PreToolUse": [command_group("custom-pre", "Bash")],
+        "SessionEnd": [command_group("custom-end")],
+    },
+}
+
+GATED_SETTINGS = {
+    "permissions": {"allow": ["Bash(ls)"]},
+    "hooks": {
+        "PreToolUse": [
+            command_group("custom-pre", "Bash"),
+            command_group(CLAUDE % "guardrails.py", "Bash|Write|Edit|MultiEdit|NotebookEdit"),
+        ],
+        "SessionEnd": [command_group("custom-end")],
+        "Stop": [
+            command_group(CLAUDE % "verify_gate.py"),
+            command_group(CLAUDE % "devmode_phase_gate.py"),
+        ],
+        "SessionStart": [command_group(CLAUDE % "session_resume.py")],
+    },
+}
+
+CUSTOM_CODEX = {"hooks": {"Stop": [command_group("custom-stop")]}}
+
+WIRED_CODEX = {
+    "hooks": {
+        "Stop": [command_group("custom-stop"), codex_group(timeout=30)],
+        "SessionStart": [
+            codex_group(
+                "startup|resume|clear|compact",
+                statusMessage="Loading devmode resume context",
+                additionalContextLimit=5000,
+            )
+        ],
+        "UserPromptSubmit": [codex_group()],
+        "PreToolUse": [
+            codex_group(
+                "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit",
+                statusMessage="Checking devmode guardrails",
+            )
+        ],
+        "PostToolUse": [
+            codex_group("Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit|Agent|spawn_agent")
+        ],
+    },
+    "description": "devmode Codex compatibility hooks.",
+}
+
+
+class InstallerCase(unittest.TestCase):
+    """A temp project and a temp HOME for every test."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="devmode-installer-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), DEVMODE_HOME=str(self.home / ".devmode"))
+
+    def run_script(self, script: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        proc = subprocess.run(
+            [str(script), *args], cwd=ROOT, capture_output=True, text=True, env=self.env
+        )
+        if check:
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        return proc
+
+    def install(self, *flags: str, check: bool = True) -> subprocess.CompletedProcess:
+        return self.run_script(INSTALL, str(self.project), *flags, check=check)
+
+    def update(self, check: bool = True) -> subprocess.CompletedProcess:
+        return self.run_script(UPDATE, str(self.project), check=check)
+
+    def write(self, relative: str, text: str) -> Path:
+        path = self.project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def read(self, relative: str) -> str:
+        return (self.project / relative).read_text(encoding="utf-8")
+
+    def wiring(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        proc = subprocess.run(
+            ["python3", str(WIRING), *args], cwd=ROOT, capture_output=True, text=True, env=self.env
+        )
+        if check:
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        return proc
+
+
+class WiringPinTests(InstallerCase):
+    """Byte-for-byte pins of what install and update write, so the wiring can
+    move into one shared helper with no change a project would see."""
+
+    def test_install_and_update_wire_the_gates_byte_for_byte(self) -> None:
+        self.write(".claude/settings.json", json.dumps(CUSTOM_SETTINGS))
+        self.write(".codex/hooks.json", json.dumps(CUSTOM_CODEX))
+
+        self.install("--with-guardrails")
+        self.assertEqual(json.dumps(GATED_SETTINGS, indent=2), self.read(".claude/settings.json"))
+        self.assertEqual(json.dumps(WIRED_CODEX, indent=2), self.read(".codex/hooks.json"))
+
+        self.update()
+        self.assertEqual(json.dumps(GATED_SETTINGS, indent=2), self.read(".claude/settings.json"))
+        self.assertEqual(json.dumps(WIRED_CODEX, indent=2), self.read(".codex/hooks.json"))
+
+    def test_default_install_and_update_wire_only_the_memory_hook(self) -> None:
+        self.write(".claude/settings.json", json.dumps(CUSTOM_SETTINGS))
+        expected = json.loads(json.dumps(CUSTOM_SETTINGS))
+        expected["hooks"]["SessionStart"] = [command_group(CLAUDE % "session_resume.py")]
+
+        self.install()
+        self.assertEqual(json.dumps(expected, indent=2), self.read(".claude/settings.json"))
+        self.update()
+        self.assertEqual(json.dumps(expected, indent=2), self.read(".claude/settings.json"))
+
+    def test_no_session_hook_with_gates_wires_no_session_start(self) -> None:
+        self.install("--with-guardrails", "--no-session-hook")
+        settings = json.loads(self.read(".claude/settings.json"))
+        self.assertEqual(
+            ["PreToolUse", "Stop"], list(settings["hooks"]), "no SessionStart, in this order"
+        )
+        codex = json.loads(self.read(".codex/hooks.json"))
+        self.assertEqual(
+            ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"], list(codex["hooks"])
+        )
+
+    def test_codex_config_merge_output_is_pinned(self) -> None:
+        self.install()
+        template = TEMPLATE_TOML.read_text(encoding="utf-8")
+        drifted = template.replace("max_concurrent_threads_per_session = 8\n", "").replace(
+            "65536", "32768"
+        )
+        self.write(
+            ".codex/config.toml",
+            'model_reasoning_effort = "high"\n' + drifted + '\n[mcp_servers.local]\ncommand = "echo"\n',
+        )
+
+        proc = self.update()
+
+        self.assertEqual(
+            'model_reasoning_effort = "high"\n' + template + '\n[mcp_servers.local]\ncommand = "echo"\n',
+            self.read(".codex/config.toml"),
+        )
+        self.assertIn(
+            ".codex/config.toml: refreshed project_doc_max_bytes; "
+            "added agents.max_concurrent_threads_per_session",
+            proc.stdout,
+        )
+
+    def test_user_owned_codex_config_merge_output_is_pinned(self) -> None:
+        self.install()
+        self.write(".codex/config.toml", "project_doc_max_bytes = 1024\n[features]\nhooks = false\n")
+
+        proc = self.update()
+
+        self.assertEqual(
+            "project_doc_max_bytes = 1024\n[features]\nhooks = false\nmulti_agent = true\n\n"
+            "[agents]\nmax_concurrent_threads_per_session = 8\n",
+            self.read(".codex/config.toml"),
+        )
+        self.assertIn(
+            "added features.multi_agent, agents.max_concurrent_threads_per_session; "
+            "kept your value for project_doc_max_bytes, features.hooks (no devmode marker)",
+            proc.stdout,
+        )
+
+
+class SharedWiringTests(InstallerCase):
+    """install.sh and update.sh call one helper instead of carrying copies."""
+
+    def test_scripts_carry_no_inline_python(self) -> None:
+        for script in (INSTALL, UPDATE):
+            text = script.read_text(encoding="utf-8")
+            for heredoc in ("<<'PY'", "<<'VERIFY'"):
+                self.assertFalse(heredoc in text, f"{script.name} still inlines Python ({heredoc})")
+            self.assertTrue('. "$SCRIPT_DIR/common.sh"' in text, f"{script.name} does not source common.sh")
+            self.assertTrue('python3 "$WIRING"' in text, f"{script.name} does not call wiring.py")
+        self.assertIn("/wiring.py", (LAYER / "common.sh").read_text(encoding="utf-8"))
+
+    def test_shell_helpers_are_defined_once(self) -> None:
+        common = (LAYER / "common.sh").read_text(encoding="utf-8")
+        for function in ("adapter_target_is_safe()", "validate_json_file()", "append_agents_pointer()"):
+            self.assertIn(function, common)
+            for script in (INSTALL, UPDATE):
+                self.assertFalse(function in script.read_text(encoding="utf-8"), f"{script.name} redefines {function}")
+
+    def test_helper_wires_claude_gates_like_the_installer(self) -> None:
+        settings = self.write(".claude/settings.json", json.dumps(CUSTOM_SETTINGS))
+        self.wiring("claude-gates", str(settings))
+        self.wiring("claude-gates", str(settings))  # idempotent
+        self.assertEqual(json.dumps(GATED_SETTINGS, indent=2), settings.read_text(encoding="utf-8"))
+        self.wiring("check-claude-gates", str(settings))
+
+    def test_helper_check_fails_when_a_gate_is_missing(self) -> None:
+        settings = self.write(".claude/settings.json", json.dumps(CUSTOM_SETTINGS))
+        self.assertEqual(1, self.wiring("check-claude-gates", str(settings), check=False).returncode)
+
+    def test_helper_wires_codex_hooks_like_the_installer(self) -> None:
+        hooks = self.write(".codex/hooks.json", json.dumps(CUSTOM_CODEX))
+        self.wiring("codex-hooks", str(hooks))
+        self.wiring("codex-hooks", str(hooks))
+        self.assertEqual(json.dumps(WIRED_CODEX, indent=2), hooks.read_text(encoding="utf-8"))
+
+    def test_helper_refuses_invalid_json_and_leaves_it(self) -> None:
+        settings = self.write(".claude/settings.json", "{ not json\n")
+        for command in ("validate-json", "claude-gates", "session-hook"):
+            proc = self.wiring(command, str(settings), check=False)
+            self.assertEqual(1, proc.returncode, command)
+            self.assertIn("invalid JSON", proc.stderr, command)
+        self.assertEqual("{ not json\n", settings.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

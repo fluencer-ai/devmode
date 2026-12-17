@@ -35,6 +35,7 @@ the shell.
 | `hooks/codex_hooks.py` | Codex adapter for the same gates: guardrails, verify-gate, phase-gate, and warm resume. It is wired into `.codex/hooks.json` when `--with-guardrails` is used. |
 | `install.sh` | Bootstrap: establishes the **devmode base** and mounts the **Conductor layer** in a real project. |
 | `update.sh` | Refreshes the devmode-managed files of an installed project to the current base, without touching what the project owns (what `/devmode update` runs). |
+| `wiring.py` + `common.sh` | The code `install.sh` and `update.sh` share: `wiring.py` makes the JSON and TOML edits (hook wiring in `.claude/settings.json` and `.codex/hooks.json`, the `.codex/config.toml` merge); `common.sh` holds the shell checks both scripts source. Run from the base, never copied into a project. |
 | `templates/CLAUDE.md` | The **project CLAUDE.md**: declares devmode as the base and Conductor as the layer. It is what makes devmode the foundation. |
 | `templates/AGENTS.md` + `templates/codex.config.toml` | Project adapters for Codex: durable instructions, the `devmode` launcher in `.agents/skills/`, agents in `.codex/agents/`, and hooks in `.codex/hooks.json`. |
 | `templates/workflow.md` | Task-cycle adapter (defers to devmode's skills): TDD + FCIS + gray boxes + testing principles (replaces the ">80% coverage" target). |
