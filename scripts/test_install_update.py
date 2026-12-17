@@ -119,6 +119,20 @@ class InstallerCase(unittest.TestCase):
     def update(self, check: bool = True) -> subprocess.CompletedProcess:
         return self.run_script(UPDATE, str(self.project), check=check)
 
+    @staticmethod
+    def backup_name(relative: str) -> str:
+        """Where a backup of <relative> lands under one stamp: a leading dot
+        becomes `dot-` and the last part gains `.bak`, so no backed-up skill,
+        CLAUDE.md or AGENTS.md is ever discovered by a host."""
+        parts = ["dot-" + p[1:] if p.startswith(".") else p for p in relative.split("/")]
+        parts[-1] += ".bak"
+        return "/".join(parts)
+
+    def backups(self, relative: str) -> list[Path]:
+        root = self.project / ".devmode" / "backups"
+        name = self.backup_name(relative)
+        return sorted(p / name for p in root.glob("*") if (p / name).exists() or (p / name).is_symlink())
+
     def write(self, relative: str, text: str) -> Path:
         path = self.project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,7 +243,8 @@ class SharedWiringTests(InstallerCase):
 
     def test_shell_helpers_are_defined_once(self) -> None:
         common = (LAYER / "common.sh").read_text(encoding="utf-8")
-        for function in ("adapter_target_is_safe()", "validate_json_file()", "append_agents_pointer()"):
+        for function in ("adapter_target_is_safe()", "validate_json_file()", "append_agents_pointer()",
+                         "back_up()"):
             self.assertIn(function, common)
             for script in (INSTALL, UPDATE):
                 self.assertFalse(function in script.read_text(encoding="utf-8"), f"{script.name} redefines {function}")
@@ -260,25 +275,99 @@ class SharedWiringTests(InstallerCase):
         self.assertEqual("{ not json\n", settings.read_text(encoding="utf-8"))
 
 
+class WiringUsageTests(InstallerCase):
+    def test_usage_lists_every_command(self) -> None:
+        proc = self.wiring(check=False)
+        self.assertEqual(2, proc.returncode)
+        for command in ("validate-json", "codex-hooks", "codex-config", "--may-adopt", "beads-off", "inside"):
+            self.assertIn(command, proc.stderr)
+
+
+class SessionHookOffTests(InstallerCase):
+    """Re-running install with --no-session-hook must take devmode's own
+    SessionStart entry out again, not only report it off. Every other hook,
+    a look-alike included, stays exactly where the user put it."""
+
+    LOOKALIKE = 'python3 "$CLAUDE_PROJECT_DIR/tools/session_resume.py"'
+
+    def user_settings(self) -> dict:
+        settings = json.loads(json.dumps(CUSTOM_SETTINGS))
+        settings["hooks"]["SessionStart"] = [command_group("custom-start"), command_group(self.LOOKALIKE)]
+        return settings
+
+    def session_commands(self, settings: dict) -> list[str]:
+        return [h["command"] for g in settings["hooks"].get("SessionStart", []) for h in g["hooks"]]
+
+    def test_rerun_without_gates_removes_only_devmode_session_hook(self) -> None:
+        self.write(".claude/settings.json", json.dumps(self.user_settings()))
+        self.install()
+        self.assertIn(CLAUDE % "session_resume.py",
+                      self.session_commands(json.loads(self.read(".claude/settings.json"))))
+
+        proc = self.install("--no-session-hook")
+
+        self.assertEqual(json.dumps(self.user_settings(), indent=2), self.read(".claude/settings.json"))
+        self.assertIn("memory hook: off", proc.stdout)
+        self.assertIn("removed", proc.stdout)
+
+        again = self.install("--no-session-hook")
+        self.assertEqual(json.dumps(self.user_settings(), indent=2), self.read(".claude/settings.json"))
+        self.assertNotIn("removed", again.stdout)
+        self.update()
+        self.assertEqual(json.dumps(self.user_settings(), indent=2), self.read(".claude/settings.json"))
+
+    def test_rerun_with_gates_removes_devmode_session_hooks_on_both_hosts(self) -> None:
+        self.write(".claude/settings.json", json.dumps(self.user_settings()))
+        self.install("--with-guardrails")
+
+        self.install("--with-guardrails", "--no-session-hook")
+
+        settings = json.loads(self.read(".claude/settings.json"))
+        self.assertEqual(["custom-start", self.LOOKALIKE], self.session_commands(settings))
+        self.wiring("check-claude-gates", str(self.project / ".claude/settings.json"), "--no-session")
+        codex = json.loads(self.read(".codex/hooks.json"))
+        self.assertNotIn("SessionStart", codex["hooks"])
+        self.assertIn("Stop", codex["hooks"], "the other Codex gates stay wired")
+
+        before = (self.read(".claude/settings.json"), self.read(".codex/hooks.json"))
+        self.install("--with-guardrails", "--no-session-hook")
+        self.update()
+        self.assertEqual(before, (self.read(".claude/settings.json"), self.read(".codex/hooks.json")))
+
+    def test_rerun_without_gates_also_takes_the_codex_session_hook_out(self) -> None:
+        self.install("--with-guardrails")
+        self.assertIn("SessionStart", json.loads(self.read(".codex/hooks.json"))["hooks"])
+
+        self.install("--no-session-hook")
+
+        codex = json.loads(self.read(".codex/hooks.json"))
+        self.assertNotIn("SessionStart", codex["hooks"])
+        self.assertIn("Stop", codex["hooks"], "the other Codex gates stay wired")
+        self.assertNotIn(CLAUDE % "session_resume.py",
+                         self.session_commands(json.loads(self.read(".claude/settings.json"))))
+
+    def test_shared_group_keeps_the_user_hook(self) -> None:
+        settings = self.write(".claude/settings.json", json.dumps({"hooks": {"SessionStart": [
+            {"matcher": "startup", "hooks": [
+                {"type": "command", "command": "custom-start"},
+                {"type": "command", "command": CLAUDE % "session_resume.py"},
+            ]},
+        ]}}))
+
+        self.wiring("session-hook", str(settings), "--no-session")
+
+        self.assertEqual(
+            {"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [
+                {"type": "command", "command": "custom-start"}]}]}},
+            json.loads(settings.read_text(encoding="utf-8")),
+        )
+
+
 STAMP = r"\d{8}T\d{6}Z"
 
 
 class ForceBackupTests(InstallerCase):
     """--force replaces devmode's files but never destroys the user's copy."""
-
-    @staticmethod
-    def backup_name(relative: str) -> str:
-        """Where a backup of <relative> lands under one stamp: a leading dot
-        becomes `dot-` and the last part gains `.bak`, so no backed-up skill,
-        CLAUDE.md or AGENTS.md is ever discovered by a host."""
-        parts = ["dot-" + p[1:] if p.startswith(".") else p for p in relative.split("/")]
-        parts[-1] += ".bak"
-        return "/".join(parts)
-
-    def backups(self, relative: str) -> list[Path]:
-        root = self.project / ".devmode" / "backups"
-        name = self.backup_name(relative)
-        return sorted(p / name for p in root.glob("*") if (p / name).exists() or (p / name).is_symlink())
 
     def test_force_moves_every_user_file_aside_before_replacing_it(self) -> None:
         self.write("CLAUDE.md", "my claude rules\n")
@@ -351,6 +440,83 @@ class ForceBackupTests(InstallerCase):
             base = self.project / folder
             if base.exists():
                 self.assertEqual([], [p.name for p in base.iterdir() if "bak" in p.name], folder)
+
+
+class UpdateBackupTests(InstallerCase):
+    """update replaces devmode's managed skills and files. What the user
+    edited or added inside them is moved aside first, the same way
+    install --force keeps it; what already matches is replaced silently."""
+
+    def all_backups(self) -> list[str]:
+        root = self.project / ".devmode" / "backups"
+        if not root.exists():
+            return []
+        return sorted(str(p.relative_to(root).parent) + "|" + p.name
+                      for stamp in root.iterdir() for p in stamp.rglob("*.bak"))
+
+    def test_update_backs_up_an_edited_skill_and_file_before_replacing(self) -> None:
+        self.install()
+        self.write(".claude/skills/tdd/SKILL.md", "my tdd skill\n")
+        self.write(".claude/skills/tdd/mine.md", "my own notes\n")
+        self.write(".claude/commands/devmode.md", "my command\n")
+
+        proc = self.update()
+
+        skill = self.backups(".claude/skills/tdd")
+        self.assertEqual(1, len(skill))
+        self.assertRegex(str(skill[0].relative_to(self.project)),
+                         r"^\.devmode/backups/" + STAMP + r"/dot-claude/skills/tdd\.bak$")
+        self.assertEqual("my tdd skill\n", (skill[0] / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual("my own notes\n", (skill[0] / "mine.md").read_text(encoding="utf-8"))
+        command = self.backups(".claude/commands/devmode.md")
+        self.assertEqual(1, len(command))
+        self.assertEqual("my command\n", command[0].read_text(encoding="utf-8"))
+        for backup in skill + command:
+            self.assertIn(str(backup.relative_to(self.project)), proc.stdout)
+
+        self.assertEqual((ROOT / "skills/tdd/SKILL.md").read_text(encoding="utf-8"),
+                         self.read(".claude/skills/tdd/SKILL.md"))
+        self.assertFalse((self.project / ".claude/skills/tdd/mine.md").exists())
+        self.assertEqual((LAYER / "commands/devmode.md").read_text(encoding="utf-8"),
+                         self.read(".claude/commands/devmode.md"))
+        self.assertEqual(2, len(self.all_backups()), "only what was edited is backed up")
+
+        before = self.all_backups()
+        self.update()
+        self.assertEqual(before, self.all_backups(), "an unchanged update keeps no new backup")
+
+    def test_update_backs_up_a_retired_skill_before_removing_it(self) -> None:
+        self.install()
+        self.write(".claude/skills/ux-design/SKILL.md", "my important notes\n")
+        with open(self.project / ".devmode/managed-files", "a", encoding="utf-8") as managed:
+            managed.write(".claude/skills/ux-design/\n")
+
+        proc = self.update()
+
+        self.assertFalse((self.project / ".claude/skills/ux-design").exists())
+        kept = self.backups(".claude/skills/ux-design")
+        self.assertEqual(1, len(kept))
+        self.assertEqual("my important notes\n", (kept[0] / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn(str(kept[0].relative_to(self.project)), proc.stdout)
+
+    def test_update_with_nothing_edited_backs_up_nothing(self) -> None:
+        self.install("--with-guardrails")
+        self.update()
+        self.assertFalse((self.project / ".devmode" / "backups").exists())
+
+    def test_update_stops_before_replacing_when_backups_lead_outside(self) -> None:
+        self.install()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.project / ".devmode" / "backups").symlink_to(outside)
+        self.write(".claude/skills/tdd/SKILL.md", "my tdd skill\n")
+
+        proc = self.update(check=False)
+
+        self.assertNotEqual(0, proc.returncode)
+        self.assertIn(".devmode/backups leads outside the project", proc.stderr)
+        self.assertEqual("my tdd skill\n", self.read(".claude/skills/tdd/SKILL.md"))
+        self.assertEqual([], list(outside.iterdir()))
 
 
 class SymlinkContainmentTests(InstallerCase):
@@ -535,6 +701,50 @@ class CodexConfigShapeTests(InstallerCase):
         self.update()
 
         self.assertIn("max_concurrent_threads_per_session = 2", path.read_text(encoding="utf-8"))
+
+    def drop_marker(self) -> str:
+        path = self.project / ".codex/config.toml"
+        text = "".join(line for line in path.read_text(encoding="utf-8").splitlines(keepends=True)
+                       if "devmode-managed:" not in line)
+        path.write_text(text, encoding="utf-8")
+        return text
+
+    def test_deleting_the_marker_gives_the_file_to_the_user(self) -> None:
+        # The marker line itself says: delete this line to own the file.
+        self.install()
+        self.assertIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        mine = self.drop_marker()
+
+        proc = self.update()
+
+        self.assertEqual(mine, self.read(".codex/config.toml"), "devmode took the file back")
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        self.assertIn("no devmode marker", proc.stdout + proc.stderr)
+
+        self.update()
+
+        self.assertEqual(mine, self.read(".codex/config.toml"), "a repeat update took the file back")
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+
+    def test_an_old_marker_less_template_is_still_adopted(self) -> None:
+        # An old devmode wrote the template without the marker and kept no
+        # ownership manifest: the first update adopts the unmodified file.
+        self.install()
+        old = self.drop_marker()
+        (self.project / ".devmode/managed-files").unlink()
+
+        self.update()
+
+        adopted = self.read(".codex/config.toml")
+        first, rest = adopted.split("\n", 1)
+        self.assertRegex(first, r"^# devmode-managed: codex-config v\d+")
+        self.assertEqual(old, rest)
+        self.assertIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+
+        proc = self.update()
+
+        self.assertEqual(adopted, self.read(".codex/config.toml"))
+        self.assertIn(".codex/config.toml: already current", proc.stdout)
 
     def test_inline_table_is_left_untouched(self) -> None:
         text = "project_doc_max_bytes = 1024\nfeatures = { hooks = false }\n"

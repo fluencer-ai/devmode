@@ -10,6 +10,9 @@
 # (scorecard/dashboard/goal_brief/beads_doctor/memory), the references, the conductor workflow
 # adapter + INTEGRATION.md + per-track templates, and CLAUDE.devmode.md /
 # AGENTS.devmode.md (only if present or needed as non-destructive pointers).
+# A managed skill or file that differs from what devmode would write is first
+# moved to .devmode/backups/<stamp>/ (leading dots as dot-, a .bak suffix, so no
+# host loads it); each backup path is printed.
 # Merges (never replaces): the devmode-owned keys in .codex/config.toml (your
 # own keys, tables and comments in that file are preserved).
 #
@@ -40,8 +43,11 @@ step() { printf "\n%s== %s ==%s\n" "$c_blue" "$*" "$c_off"; }
 # file uses a TOML shape that merge cannot edit safely (inline tables, dotted
 # keys), does not parse, or Python has no tomllib (before 3.11), it is left as it
 # is, the warning says what to add by hand, and it is not recorded as managed.
+# A recorded file whose devmode-managed line is gone was given to the user (the
+# line says so): it stays theirs and leaves the manifest. Only an install with
+# no manifest at all may have its marker-less template adopted (see wiring.py).
 merge_codex_config() {
-  local src="$1" dst="$2" summary
+  local src="$1" dst="$2" summary adopt=""
   write_allowed "$dst" || return 0
   if [ ! -e "$dst" ]; then
     mkdir -p "$(dirname "$dst")"
@@ -55,13 +61,19 @@ merge_codex_config() {
     ok ".codex/config.toml already current"
     return 0
   fi
-  if ! summary="$(python3 "$WIRING" codex-config "$src" "$dst")"; then
+  [ "$LEGACY_OWNERSHIP" -eq 1 ] && adopt="--may-adopt"
+  if ! summary="$(python3 "$WIRING" codex-config "$src" "$dst" $adopt)"; then
     err ".codex/config.toml merge FAILED: file left untouched"
     return 1
   fi
   case "$summary" in
     refused:*)    warn ".codex/config.toml left untouched: ${summary#refused: }" ;;
-    user-owned:*) warn ".codex/config.toml: ${summary#user-owned: } (no devmode marker)" ;;
+    user-owned:*)
+      if is_managed "${dst#"$P"/}"; then
+        unmark_managed "${dst#"$P"/}"
+        warn ".codex/config.toml is yours now (its devmode-managed line was deleted); devmode will only add keys it is missing"
+      fi
+      warn ".codex/config.toml: ${summary#user-owned: } (no devmode marker)" ;;
     *)            mark_managed "${dst#"$P"/}"; ok ".codex/config.toml: $summary" ;;
   esac
 }
@@ -94,7 +106,7 @@ replace_codex_skill_link() {
       warn "kept project-owned $rel"
       return 1
     fi
-    rm -rf -- "$destination"
+    if [ -L "$destination" ]; then rm -f -- "$destination"; else back_up "$destination"; fi
   fi
   ln -s "$target" "$destination"
   mark_managed "$rel"
@@ -131,7 +143,8 @@ Refresh the devmode-MANAGED files in an existing project to the current base.
 
 Overwrites the devmode-owned set only (skills, role agents + orchestrator, Codex
 adapters, the /devmode command, the opted-in hooks, the .devmode scripts, the
-references, the conductor adapter + templates). Merges .codex/config.toml.
+references, the conductor adapter + templates). A managed copy that differs is
+first kept under .devmode/backups/<stamp>/. Merges .codex/config.toml.
 Never touches CLAUDE.md, UBIQUITOUS_LANGUAGE.md, conductor product/tracks/
 patterns, .devmode/scorecard.json, devmode-dashboard.html, or your code.
 USAGE
@@ -221,10 +234,21 @@ mark_managed() {
   local rel="$1"
   is_managed "$rel" || printf '%s\n' "$rel" >> "$MANAGED_FILES"
 }
+unmark_managed() {
+  local kept
+  kept="$(grep -Fvx "$1" "$MANAGED_FILES" || true)"
+  if [ -n "$kept" ]; then printf '%s\n' "$kept" > "$MANAGED_FILES"; else : > "$MANAGED_FILES"; fi
+}
+# A managed skill or file the user edited (or added files inside) is moved aside
+# by back_up (common.sh) before it is replaced; what already matches the source
+# is replaced with no backup.
 refresh_file() { # refresh_file <source> <destination>
   local src="$1" dst="$2" rel="${2#"$P"/}"
   write_allowed "$dst" || return 1
   if is_managed "$rel" || [ ! -e "$dst" ] || cmp -s "$src" "$dst"; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && ! cmp -s "$src" "$dst"; }; then
+      back_up "$dst"
+    fi
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
     mark_managed "$rel"
@@ -238,6 +262,9 @@ refresh_tree() { # refresh_tree <source-dir> <destination-dir>
   write_allowed "$dst" || return 1
   if is_managed "$rel" || { [ -d "$dst" ] && diff -qr "$src" "$dst" >/dev/null 2>&1; } || \
      { [ ! -e "$dst" ] && [ ! -L "$dst" ]; }; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && ! diff -qr "$src" "$dst" >/dev/null 2>&1; }; then
+      back_up "$dst"
+    fi
     rm -rf -- "$dst"
     mkdir -p "$(dirname "$dst")"
     cp -R "$src" "$dst"
@@ -299,8 +326,8 @@ for retired in architecture-boundaries divergent-ideation testing-principles con
   if ! write_allowed "$P/.claude/skills/$retired"; then
     continue
   elif is_managed ".claude/skills/$retired/"; then
-    rm -rf -- "$P/.claude/skills/$retired"
-    ok "retired skill removed: $retired (fused into another skill in v2)"
+    back_up "$P/.claude/skills/$retired"
+    ok "retired skill removed: $retired (fused into another skill in v2; a copy is in .devmode/backups)"
   else
     warn "kept project-owned .claude/skills/$retired/ (devmode v2 no longer ships it)"
   fi
@@ -460,6 +487,10 @@ if [ "$CLAUDE_DEVMODE_HOOKS" -eq 0 ] && [ -d "$P/conductor" ] && command -v pyth
     python3 "$WIRING" session-hook "$P/.claude/settings.json" && ok "SessionStart memory hook wired in settings.json" || err "FAILED to wire the memory hook in settings.json; fix it by hand"
     fi
   fi
+elif [ "$CLAUDE_DEVMODE_HOOKS" -eq 0 ] && [ "$SESSION_OFF" -eq 1 ]; then
+  # Off: an entry an older install left behind comes out (with the gates,
+  # claude-gates --no-session above already did this).
+  unwire_session_hook "$P/.claude/settings.json"
 fi
 
 # 6b. Migrate an opted-in Claude gate installation to Codex, or refresh an
