@@ -41,7 +41,7 @@ _TEMP = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", "/.
 
 def secret_path(arg: str) -> bool:
     """A path whose contents are a secret: .env files, private keys, credential stores."""
-    a = arg.strip("'\"").lower()
+    a = re.sub(r"[\x00-\x1f\x7f]", "_", arg.strip("'\"").lower())  # `$'\cA.env'` names a `*.env` file too
     base = _os.path.basename(a.rstrip("/"))
     base = re.sub(r"(\.(bak|backup|old|orig|save|swp|tmp)|~)+$", "", base)  # a copy of a secret is a secret
     if re.fullmatch(r"\.env(rc)?([._-][\w.-]+)?", base):
@@ -187,7 +187,9 @@ def reads_secret(cmd: str) -> bool:
             continue
         if any(secret_path(a) for a in args if not a.startswith("-") or exe == "openssl"):
             return True
-    if re.search(r"<\s*\S*\.env\b(?!\.(example|sample|template))", _drop_heredocs(cmd, "")):
+    # `[^\s<]*` stops at the next `<`, so a long run of `<` stays linear; a match that crossed a `<` also
+    # matches from the last `<` it crossed.
+    if re.search(r"<\s*[^\s<]*\.env\b(?!\.(example|sample|template))", _drop_heredocs(cmd, "")):
         return True  # `while read l; do ...; done < .env`
     for start, end in _heredocs(cmd, code_only=True):  # `python3 - <<EOF ... open('.env') ... EOF`: the body runs
         if any(secret_path(s) for s in _QUOTED.findall(cmd[start:end])):
@@ -200,19 +202,37 @@ _QUOTED = re.compile(r"['\"`]([^'\"`\s]*(?:[./][^'\"`\s]*|id_[^'\"`\s]*))['\"`]"
 
 
 _ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
-_ANSI_C_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)
+_ANSI_C_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c\\\\|c.|.)", re.S)
+_ANSI_C_ESC_ZSH = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)  # `\c` is `c`
 _ANSI_C_CHAR = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
 
 
-def _ansi_c(cmd: str) -> str:
+def _ansi_c(cmd: str, zsh: bool = False) -> str:
     """`cmd` with each `$'...'` (ANSI-C quoting) written as the plain quoted word it spells: `$'\\x72m'` is
-    `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding."""
+    `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding.
+    As in bash, `\\cX` is control-X (`\\c?` is DEL, `\\c\\\\` takes both backslashes, a final `\\c` stays as
+    written); zsh reads `\\cX` as `cX` (with zsh=True). A NUL ends the word: `$'.env\\c@'` names `.env`."""
     def char(m):
         e = m.group(1)
         if e[0] in "xuU":  # with no hex digit bash keeps `\x` as written
             return chr(min(int(e[1:], 16), 0x10FFFF)) if len(e) > 1 else "\\" + e
+        if e[0] == "c" and not zsh:
+            if len(e) == 1:
+                return "\\c"
+            return "\x7f" if e[1] == "?" else chr(ord(e[1].upper()[:1] or e[1]) & 31)
         return chr(int(e, 8)) if e[0] in "01234567" else _ANSI_C_CHAR.get(e, e)
-    return _ANSI_C.sub(lambda m: _shlex.quote(_ANSI_C_ESC.sub(char, m.group(1))), cmd)
+    esc = _ANSI_C_ESC_ZSH if zsh else _ANSI_C_ESC
+    return _ANSI_C.sub(lambda m: _shlex.quote(esc.sub(char, m.group(1)).split("\0", 1)[0]), cmd)
+
+
+def _readings(cmd: str):
+    """The command as written, then as bash and as zsh spell its `$'...'` words (each distinct one once)."""
+    out = [cmd]
+    for zsh in (False, True):
+        alt = _ansi_c(cmd, zsh)
+        if alt not in out:
+            out.append(alt)
+    return out
 
 
 def _assignments(cmd: str) -> dict:
@@ -285,8 +305,8 @@ def rm_recursive_force_targets(cmd: str):
     (-rf, -fr, -r -f, -R -f, --recursive --force). Two readings, both kept: the raw text split at shell
     operators (sees heredoc bodies, `xargs -0`, `timeout 5`), and the parsed simple commands (keeps a quoted
     operand with `(` or `;` whole). An operand list from either reading is judged."""
-    out, alt = [], _ansi_c(cmd)
-    for text in [cmd] + ([alt] if alt != cmd else []):  # `$'rm' -rf /` is an rm too
+    out = []
+    for text in _readings(cmd):  # `$'rm' -rf /` is an rm too
         for seg in _RM_SEGMENT.split(text):
             ops = _rm_operands(_split_quoted(seg))
             if ops is not None:
@@ -337,8 +357,7 @@ _GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--sup
 
 def _segments(cmd: str):
     """Words of each simple command as written (prefix words kept), in the command and in its ANSI-C reading."""
-    alt = _ansi_c(cmd)
-    for text in [cmd] + ([alt] if alt != cmd else []):
+    for text in _readings(cmd):
         cur = []
         for t in _words(text) + [";"]:
             if t and set(t) <= _SEP:
@@ -367,8 +386,7 @@ def runs_sudo(cmd: str) -> bool:
 def force_pushes(cmd: str) -> bool:
     """True when a `git ... push` carries a force flag in any spelling: `--force*`, a short cluster with `f`
     (`-f`, `-uf`, `-fu`), or a `+refspec`."""
-    alt = _ansi_c(cmd)
-    for text in [cmd] + ([alt] if alt != cmd else []):
+    for text in _readings(cmd):
         for w in simple_commands(text):
             if _name(w[0]) != "git":
                 continue
@@ -495,8 +513,7 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
             return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
         if targets and deletes_outside_temp(cmd):
             return "ask", "R05: recursive force delete outside temp; confirm the scope"
-        alt = _ansi_c(cmd)
-        if reads_secret(cmd) or (alt != cmd and reads_secret(alt)):
+        if any(reads_secret(text) for text in _readings(cmd)):
             return "ask", "R06: reading a possible secret file; confirm"
         if any(_unwires(kind, path) for kind, path in writes):
             return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"

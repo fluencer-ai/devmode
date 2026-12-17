@@ -262,6 +262,40 @@ class GuardrailTest(unittest.TestCase):
         for cmd in (f"echo A=1 > {env}.example", f"cat {env}.example > /tmp/x"):
             self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
 
+    # The `< file` scan in R06 is linear too: a long run of `<` once backtracked quadratically.
+    def test_long_run_of_input_redirections_is_judged_in_linear_time(self):
+        size = 50000
+        for unit in ("<", "<a", "< <x"):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * (size // 18))
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        bash(unit * (size // len(unit)))
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
+        env = "." + "env"
+        self.assertEqual(bash(f"while read l; do echo $l; done <<<{env}")[0], "ask")
+        self.assertEqual(bash(f"x <a<b{env}")[0], "ask")
+
+    def test_ansi_c_control_escapes_are_decoded_as_bash_does(self):
+        # `\cX` is control-X; a NUL (`\c@`, `\0`) ends the word, so `$'.env\c@'` names `.env`.
+        env = "." + "env"
+        for cmd in (f"cat $'{env}\\c@'", f"cat $'{env}\\0'", f"cat $'{env}\\c@x'", f"cat $'{env}\\x00'",
+                    f"cat $'\\cA{env}'", f"cat $'{env}r\\c'"):  # the last: zsh reads `\c` as `c`, naming `.envrc`
+            self.assertEqual(bash(cmd)[0], "ask", cmd)
+        for cmd in ("echo $'a\\cAb'", "echo $'\\c'", "echo $'\\c\\\\'", "echo $'\\c?'", f"echo $'{env}\\cJ'"):
+            self.assertEqual(bash(cmd)[0], "allow", cmd)
+        from guardrails import _ansi_c
+        self.assertEqual(_ansi_c("$'\\cA\\c?\\ca\\c[\\c\\\\x'"), "'\x01\x7f\x01\x1b\x1cx'")
+        self.assertEqual(_ansi_c("$'ab\\c'"), "'ab\\c'")
+
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
         self.assertEqual(bash("git status")[0], "allow")
