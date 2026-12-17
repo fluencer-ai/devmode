@@ -505,12 +505,12 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
         for kind, path in writes:
             if kind == "redirect" and secret_path(path):
                 return "deny", f"R07: refuse write to protected/secret path ({path.lower()})"
-        if re.search(r"git\s+reset\s+--hard", low) or re.search(r"git\s+clean\s+-\w*f", low) \
-           or re.search(r"git\s+(checkout|restore)\s+--?\s*\.", low):
-            return "ask", "R04: destructive git op; confirm before running"
         targets = rm_recursive_force_targets(cmd)
         if any(is_root_target(t) for ts in targets for t in ts):
             return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
+        if re.search(r"git\s+reset\s+--hard", low) or re.search(r"git\s+clean\s+-\w*f", low) \
+           or re.search(r"git\s+(checkout|restore)\s+--?\s*\.", low):
+            return "ask", "R04: destructive git op; confirm before running"
         if targets and deletes_outside_temp(cmd):
             return "ask", "R05: recursive force delete outside temp; confirm the scope"
         if any(reads_secret(text) for text in _readings(cmd)):

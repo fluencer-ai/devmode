@@ -10,6 +10,8 @@ Not yet tagged. Newest first.
   (`/usr/bin/sudo`, `"sudo"`, behind `env`); a force push is refused in any
   spelling (`-uf`, `-fu`, `--force-with-lease`, `+refspec`, extra spaces or
   tabs, `git -C dir push`). The Codex fallback reads the same spellings.
+- **Deny before ask:** a root delete is denied even when an earlier part of
+  the same command only asks (`git reset --hard; rm -rf /` was ask).
 - **The guard's own wiring (S9):** a Write or Edit, or a shell write (`>`,
   `>>`, `tee`, `sed -i`, `cp`, `mv`, `ln`, `rm`, `dd of=`), to
   `.claude/settings*.json`, `.claude/hooks/`, `.codex/hooks/`,

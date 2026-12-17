@@ -76,6 +76,11 @@ class GuardrailTest(unittest.TestCase):
     def test_reset_hard_asks(self):
         self.assertEqual(bash("git reset --hard HEAD~1")[0], "ask")
 
+    def test_a_deny_wins_over_an_earlier_ask_in_the_same_command(self):
+        for cmd in ("git reset --hard; rm -rf /", "git clean -fd && rm -rf ~",
+                    "git checkout -- . ; rm -rf /"):
+            self.assertEqual(bash(cmd)[0], "deny", cmd)
+
     def test_rm_rf_scoped_asks(self):
         self.assertEqual(bash("rm -rf build/")[0], "ask")
 
