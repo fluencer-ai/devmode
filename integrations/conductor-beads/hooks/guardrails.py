@@ -542,7 +542,8 @@ def bash_writes(cmd: str):
     `cp`/`mv`/`ln`/`install`/`rsync` destinations, `sed -i`, `dd of=` and `truncate`; "remove" for `rm`,
     `unlink` and what `mv` takes away. A path that is only read is not listed. Next to each path as written,
     the same path with `$VAR`/`${VAR}` set in this command resolved, and a relative one read from the last
-    `cd X` (or `pushd X`) before it, so `cd .claude && echo > settings.json` names `.claude/settings.json`."""
+    `cd X` (or `pushd X`) before it, so `cd .claude && echo > settings.json` names `.claude/settings.json`
+    (a target with an unknown variable stays as written: `cd "$R/.claude"` names `$R/.claude/settings.json`)."""
     text = _drop_heredoc_bodies(cmd)
     out, seen = [], set()
     env = None
@@ -577,9 +578,10 @@ def bash_writes(cmd: str):
                 if "$" in target:
                     env = _assignments(text) if env is None else env
                     target = _expand(target, env)
-                if not target or "$" in target:
-                    cwd = ""  # `cd -` or an unknown variable: the place is unknown
-                elif target.startswith(("/", "~")) or not cwd:
+                if not target:
+                    cwd = ""  # `cd -`: the place is unknown
+                elif "$" in target or target.startswith(("/", "~")) or not cwd:
+                    cwd = target  # an unknown `$X/.claude` keeps its text, so the visible suffix still counts
                     cwd = target
                 else:
                     cwd = _os.path.normpath(cwd + "/" + target)

@@ -281,11 +281,15 @@ class GuardrailTest(unittest.TestCase):
                     'f=.claude/settings.json; echo x > "${f}"', "cd .claude && jq . settings.json > t && mv t settings.json",
                     "d=.claude; cd $d && cp /tmp/s.json settings.json", "pushd .codex && echo x > hooks.json",
                     "cd ~/.claude; echo x | tee settings.local.json", "cd /tmp && cd ~/.ssh && echo k >> authorized_keys",
-                    "h=.claude/hooks; cp evil.py $h/guardrails.py", "cd .claude && rm -f settings.json"):
+                    "h=.claude/hooks; cp evil.py $h/guardrails.py", "cd .claude && rm -f settings.json",
+                    "cd $HOME/proj/.claude && echo > settings.json",
+                    'cd "$(git rev-parse --show-toplevel)/.claude" && echo {} > settings.json',
+                    "cd $X && cd .codex && echo x > hooks.json", "cd ${ROOT}/.claude/hooks && cp /tmp/e.py guardrails.py"):
             self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
         for cmd in ("cd src && echo x > settings.json", "cd .claude && echo x > agents/a.md",
                     "cd .claude && cd .. && echo x > settings.json", "f=out.txt; echo x > $f",
-                    "cd .claude && cat settings.json", "cd .claude && git status > /tmp/s.txt"):
+                    "cd .claude && cat settings.json", "cd .claude && git status > /tmp/s.txt",
+                    "cd $HOME/src && echo x > settings.json", "cd $X && echo x > out.txt"):
             self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
 
     def test_long_run_of_cd_and_writes_is_judged_in_linear_time(self):
