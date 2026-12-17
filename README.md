@@ -444,11 +444,13 @@ survives updates. An unreadable file or an invalid regex is skipped.
 Codex uses `.codex/hooks/codex_hooks.py` as an adapter over the same gates.
 Project-local Codex hooks run only after the project is trusted and the hook
 definitions are trusted in `/hooks`. One behavior differs by necessity: Codex has
-no interactive *ask*, so the guardrail's three ask-rules become a **deny** with a
-third override; the agent must confirm with you and then re-run the command
-carrying `# DEVMODE-GUARDRAIL-OK`. The deny **is** the confirmation prompt; the
-deny-only rules (`sudo`, force-push, `--no-verify`, `rm -rf /`, secret writes)
-have no override on either host.
+no interactive *ask*, so the guardrail's ask-rules become a **deny** that only
+you can lift: the agent shows you the action, and you approve it by sending a
+message that contains `DEVMODE-GUARDRAIL-OK`. That approves the last denied
+action once, until your next message; the agent then re-runs it unchanged. The
+token in a command or in the agent's own text approves nothing. The deny-only
+rules (`sudo`, force-push, `--no-verify`, `rm -rf /`, secret writes) have no
+override on either host.
 
 ## The lab: workspaces & the Teamflow case study
 

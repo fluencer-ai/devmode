@@ -79,11 +79,13 @@ never a routine bypass:
   write, or a project pattern) that genuinely needs no end-to-end check.
 - **`DEVMODE-OK: <reason>`**: write it in your reply when a phase-driving
   `/devmode` turn genuinely does not need the orchestrator.
-- **`# DEVMODE-GUARDRAIL-OK`**: Codex has no interactive "ask", so the PreToolUse
-  guardrail turns Claude's *ask* rules (destructive git, scoped `rm -rf`, reading
-  a likely secret file) into a deny. **Ask the user first**, then re-run the
-  command with that comment in it. Never add it pre-emptively: the deny is the
-  confirmation prompt.
+- **`DEVMODE-GUARDRAIL-OK`** (the user's word, not yours): Codex has no
+  interactive "ask", so the PreToolUse guardrail turns Claude's *ask* rules
+  (destructive git, scoped `rm -rf`, reading a likely secret file, changing the
+  guard's own hook wiring) into a deny. Show the user the exact action and ask.
+  Only the user's own message containing that token approves it: once, for the
+  last denied action, until their next message. Then re-run the action
+  unchanged. The token in a command or in your own text approves nothing.
 
 Rules that **deny** on both hosts (`sudo`, force-push, `--no-verify`, `rm -rf /`,
 writes to `.git/`, `.env*`, `.ssh/`, `*.pem`) have no override. Do not route

@@ -57,7 +57,11 @@ FAILED_RESULT_RE = re.compile(
     r"|\b[1-9]\d*\s+failed\b|\bcommand failed\b",
     re.IGNORECASE,
 )
+# Codex has no interactive "ask": an ask becomes a deny that only the user can lift. The token counts in
+# the USER's prompt (UserPromptSubmit), never in a command or in the agent's text, and it approves only the
+# last denied action, once, until the next prompt. See _pre_tool_use and _user_prompt_submit.
 GUARDRAIL_OVERRIDE = "DEVMODE-GUARDRAIL-OK"
+GUARDRAIL_OVERRIDE_RE = re.compile(re.escape(GUARDRAIL_OVERRIDE), re.IGNORECASE)
 
 # The slash is optional: Codex Desktop resolves `/devmode`, but on CLI/IDE the
 # launcher skill is reached through the `/skills` picker, so the prompt can carry
@@ -403,20 +407,32 @@ def _evaluate_guardrail(root: str, tool_name: str, tool_input: dict[str, Any]) -
     return evaluate(tool_name, tool_input)
 
 
-def _pre_tool_use(data: dict[str, Any], root: str) -> int:
+def _action_id(tool_name: str, tool_input: dict[str, Any]) -> str:
+    """The exact action a user approves: the tool and its whole input."""
+    blob = json.dumps([tool_name, tool_input], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _pre_tool_use(data: dict[str, Any], root: str, state_path: str) -> int:
     tool_name = str(data.get("tool_name") or "")
     tool_input = _tool_input(data)
     decision, reason = _evaluate_guardrail(root, tool_name, tool_input)
     if decision == "allow":
         return _allow()
     if decision == "ask":
-        blob = _tool_blob(tool_name, tool_input)
-        if GUARDRAIL_OVERRIDE in blob:
+        state = _load_state(state_path)
+        action = _action_id(tool_name, tool_input)
+        if state.get("approved") == action:  # the user's own prompt approved this exact action
+            state.pop("approved", None)
+            _save_state(state_path, state)
             return _allow()
+        state["pending"] = action
+        _save_state(state_path, state)
         return _pretool_deny(
-            "devmode guardrail requires explicit confirmation before this action: "
-            f"{reason}. After the user confirms, rerun with "
-            f"`# {GUARDRAIL_OVERRIDE}` in the shell command."
+            "devmode guardrail requires the user's confirmation before this action: "
+            f"{reason}. Show the user this exact action and ask. To approve, the user sends a message "
+            f"containing {GUARDRAIL_OVERRIDE}; then rerun the same action unchanged. The token in a "
+            "command or in your own text does not count."
         )
     return _pretool_deny(f"devmode guardrail blocked this action: {reason}")
 
@@ -510,6 +526,11 @@ def _user_prompt_submit(data: dict[str, Any], state_path: str) -> int:
         "devmode_full": _is_full_devmode_prompt(prompt),
         "orchestrator_seen": False,
     }
+    # A guardrail approval lives for one prompt: the user's token approves the last denied action.
+    state.pop("approved", None)
+    pending = state.pop("pending", None)
+    if pending and GUARDRAIL_OVERRIDE_RE.search(prompt):
+        state["approved"] = pending
     _trim_turns(state)
     _save_state(state_path, state)
     return _allow()
@@ -669,7 +690,7 @@ def main() -> int:
         if event == "UserPromptSubmit":
             return _user_prompt_submit(data, state_path)
         if event == "PreToolUse":
-            return _pre_tool_use(data, root)
+            return _pre_tool_use(data, root, state_path)
         if event == "PostToolUse":
             return _post_tool_use(data, state_path)
         if event == "Stop":

@@ -75,23 +75,57 @@ class CodexHooksTest(HookCase):
         )
         self.assert_denied(proc)
 
-    def test_pretool_maps_ask_to_deny_until_override_marker(self):
-        blocked = self.run_hook(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Bash",
-                "tool_input": {"command": "rm -rf ~/devmode-test-build"},
-            }
-        )
-        self.assert_denied(blocked)
-        allowed = self.run_hook(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Bash",
-                "tool_input": {"command": "rm -rf ~/devmode-test-build # DEVMODE-GUARDRAIL-OK"},
-            }
-        )
-        self.assert_allowed(allowed)
+    # S7: Codex has no interactive ask, so an ask becomes a deny that only the USER can lift, once.
+    def pre_bash(self, command):
+        return self.run_hook({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                              "tool_input": {"command": command}})
+
+    def prompt(self, text):
+        return self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def test_pretool_maps_ask_to_deny(self):
+        proc = self.pre_bash("rm -rf ~/devmode-test-build")
+        self.assert_denied(proc)
+        self.assertIn("DEVMODE-GUARDRAIL-OK", proc.stdout)  # tells the agent how the user approves
+
+    def test_marker_written_by_the_model_does_not_approve(self):
+        for cmd in ("rm -rf ~/devmode-test-build # DEVMODE-GUARDRAIL-OK",
+                    "echo DEVMODE-GUARDRAIL-OK; git reset --hard HEAD~1"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.pre_bash(cmd))
+        self.assert_denied(self.run_hook({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+                                          "tool_input": {"command": "*** Begin Patch\n*** Update File: "
+                                                         ".claude/settings.json\n@@\n+x\n*** End Patch\n"
+                                                         "# DEVMODE-GUARDRAIL-OK"}}))
+
+    def test_user_prompt_approves_the_denied_command_once(self):
+        cmd = "rm -rf ~/devmode-test-build"
+        self.assert_denied(self.pre_bash(cmd))
+        self.prompt("ok, go ahead: DEVMODE-GUARDRAIL-OK")
+        self.assert_allowed(self.pre_bash(cmd))
+        self.assert_denied(self.pre_bash(cmd))  # one-shot
+
+    def test_user_approval_covers_only_the_denied_command(self):
+        self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build"))
+        self.prompt("DEVMODE-GUARDRAIL-OK")
+        self.assert_denied(self.pre_bash("git reset --hard HEAD~1"))
+        self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build # DEVMODE-GUARDRAIL-OK"))
+
+    def test_user_approval_expires_at_the_next_prompt(self):
+        cmd = "rm -rf ~/devmode-test-build"
+        self.assert_denied(self.pre_bash(cmd))
+        self.prompt("DEVMODE-GUARDRAIL-OK")
+        self.prompt("actually, wait")
+        self.assert_denied(self.pre_bash(cmd))
+
+    def test_user_token_before_any_deny_approves_nothing(self):
+        self.prompt("DEVMODE-GUARDRAIL-OK")
+        self.assert_denied(self.pre_bash("rm -rf ~/devmode-test-build"))
+
+    def test_user_approval_never_lifts_a_deny(self):
+        self.assert_denied(self.pre_bash("sudo ls"))
+        self.prompt("DEVMODE-GUARDRAIL-OK")
+        self.assert_denied(self.pre_bash("sudo ls"))
 
     def run_lone_hook(self, command, with_guardrails=False, tool_name="Bash", tool_input=None):
         """Run a copy of the adapter in a folder of its own, where no project or
