@@ -267,8 +267,8 @@ class ForceBackupTests(InstallerCase):
     """--force replaces devmode's files but never destroys the user's copy."""
 
     def backups(self, relative: str) -> list[Path]:
-        path = self.project / relative
-        return sorted(path.parent.glob(path.name + ".devmode-bak-*"))
+        root = self.project / ".devmode" / "backups"
+        return sorted(p / relative for p in root.glob("*") if (p / relative).exists() or (p / relative).is_symlink())
 
     def test_force_moves_every_user_file_aside_before_replacing_it(self) -> None:
         self.write("CLAUDE.md", "my claude rules\n")
@@ -286,7 +286,8 @@ class ForceBackupTests(InstallerCase):
         ):
             backups = self.backups(relative)
             self.assertEqual(1, len(backups), relative)
-            self.assertRegex(backups[0].name, re.escape(Path(relative).name) + r"\.devmode-bak-" + STAMP + "$")
+            self.assertRegex(str(backups[0].relative_to(self.project)),
+                             r"^\.devmode/backups/" + STAMP + "/" + re.escape(relative) + "$")
             self.assertEqual(content, backups[0].read_text(encoding="utf-8"))
             self.assertIn(str(backups[0].relative_to(self.project)), proc.stdout)
             self.assertNotEqual(content, self.read(relative), f"--force did not replace {relative}")
@@ -304,8 +305,7 @@ class ForceBackupTests(InstallerCase):
     def test_force_rerun_backs_up_nothing_that_already_matches(self) -> None:
         self.install()
         self.install("--force")
-        found = [p for p in self.project.rglob("*") if ".devmode-bak-" in p.name]
-        self.assertEqual([], found)
+        self.assertFalse((self.project / ".devmode" / "backups").exists())
 
     def test_force_keeps_a_custom_codex_skill_link(self) -> None:
         self.install("--codex-full")
@@ -324,7 +324,15 @@ class ForceBackupTests(InstallerCase):
 
     def test_help_says_force_keeps_a_backup(self) -> None:
         help_text = self.run_script(INSTALL, "--help").stdout
-        self.assertIn(".devmode-bak-", help_text)
+        self.assertIn(".devmode/backups/", help_text)
+
+    def test_a_backed_up_skill_is_kept_out_of_the_skill_folders(self) -> None:
+        self.write(".claude/skills/tdd/SKILL.md", "my tdd skill\n")
+        self.install("--force")
+        for folder in (".claude/skills", ".agents/skills"):
+            base = self.project / folder
+            if base.exists():
+                self.assertEqual([], [p.name for p in base.iterdir() if "bak" in p.name], folder)
 
 
 class SymlinkContainmentTests(InstallerCase):
@@ -397,7 +405,7 @@ class SymlinkContainmentTests(InstallerCase):
 
         self.assertEqual(before, self.snapshot())
         self.assertTrue((self.project / "CLAUDE.md").is_symlink())
-        self.assertEqual([], [p for p in self.project.iterdir() if ".devmode-bak-" in p.name])
+        self.assertFalse((self.project / ".devmode" / "backups").exists(), "an outside link is never backed up")
 
     def test_update_never_writes_through_an_outside_link(self) -> None:
         self.install("--with-guardrails")

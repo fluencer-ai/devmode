@@ -54,7 +54,7 @@ Not yet tagged. Newest first.
 ### Install and update (2026-12-16)
 
 - **`install.sh --force`** no longer destroys your files: each file, folder or
-  link it replaces is first moved to `<path>.devmode-bak-<UTC timestamp>`, and
+  link it replaces is first moved to `.devmode/backups/<UTC timestamp>/<path>`, and
   every backup path is printed. Files that already match are left alone.
 - **Symlinks:** install and update never write through a link that leads
   outside the project; that path is skipped with a warning. A `.devmode/`

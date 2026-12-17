@@ -40,8 +40,8 @@
 #   --beads-stealth      Run `bd init --stealth` (.beads/ stays local/gitignored).
 #   --force              Replace existing files written by this installer. Each
 #                        file, folder or link whose content differs is first
-#                        moved aside to <path>.devmode-bak-<UTC timestamp>, and
-#                        every backup path is printed. Review, then delete them.
+#                        moved aside to .devmode/backups/<UTC timestamp>/<path>,
+#                        and every backup path is printed. Review, then delete them.
 #   -h, --help           Show this help.
 #
 set -euo pipefail
@@ -114,11 +114,20 @@ fi
 # moved aside first, under one UTC stamp per run, and each backup is printed.
 BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_COUNT=0
+# Backups live under .devmode/backups/<stamp>/<same path>, never next to the
+# original: a backed-up skill folder left in .claude/skills would still load.
 back_up() {
-  local path="$1" backup="$1.devmode-bak-$BACKUP_STAMP" n=1
+  local path="$1" rel="${1#"$PROJECT_DIR"/}" n=1 backup parent
+  backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$rel"
   while [ -e "$backup" ] || [ -L "$backup" ]; do
-    backup="$path.devmode-bak-$BACKUP_STAMP-$n"; n=$((n + 1))
+    backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$rel-$n"; n=$((n + 1))
   done
+  parent="$(dirname "$backup")"
+  if ! write_allowed "$parent"; then
+    err "cannot keep a backup of $rel (.devmode/backups leads outside the project); stopping before replacing it"
+    exit 1
+  fi
+  mkdir -p "$parent"
   mv -- "$path" "$backup"
   BACKUP_COUNT=$((BACKUP_COUNT + 1))
   warn "backed up ${path#"$PROJECT_DIR"/} -> ${backup#"$PROJECT_DIR"/}"
@@ -655,8 +664,8 @@ fi
 
 step "Done: next steps"
 if [ "$BACKUP_COUNT" -gt 0 ]; then
-  warn "--force moved $BACKUP_COUNT of your file(s) aside as *.devmode-bak-$BACKUP_STAMP (listed above)."
-  warn "  Review them, then delete them: a backup folder under .claude/skills or .agents/skills still loads as a skill."
+  warn "--force moved $BACKUP_COUNT of your file(s) aside to .devmode/backups/$BACKUP_STAMP/ (listed above)."
+  warn "  Review them, then delete that folder when you no longer need it."
 fi
 cat <<EOF
 BASE established (devmode) · LAYER mounted (Conductor)${BEADS_STATUS}${SESSION_HOOK_STATUS} ${GATES_STATUS}
