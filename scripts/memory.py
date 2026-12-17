@@ -41,7 +41,12 @@ _SECRET_RES = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"\b(password|passwd|senha|secret|token|api[_-]?key)\s*[:=]\s*\S{6,}", re.I),
+    # No leading \b: DB_PASSWORD= and OPENAI_API_KEY= have "_" before the word.
+    re.compile(r"(password|passwd|senha|secret|token|api[_-]?key)\s*[:=]\s*\S{6,}", re.I),
+    re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]{3,}@", re.I),  # user:pass@ in a URL
+    re.compile(r"\b[rs]k_(live|test)_[A-Za-z0-9]{16,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # JWT
     re.compile(r"\bauthorization\s*:\s*\S{6,}", re.I),
     re.compile(r"\bauthorization\s*:\s*(basic|digest|negotiate|ntlm|token)\s+\S{4,}", re.I),
     re.compile(r"\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*", re.I),
@@ -145,16 +150,17 @@ def _path(scope, root):
 
 
 def _read(path):
+    """Every parseable record. A line that is not UTF-8 or not JSON is skipped
+    on its own, so one damaged line never hides the rest of the file."""
     rows = []
     try:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
+        with open(path, "rb") as fh:
+            for raw in fh:
                 try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
+                    line = raw.decode("utf-8").strip()
+                    if line:
+                        rows.append(json.loads(line))
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
     except FileNotFoundError:
         pass
@@ -285,7 +291,7 @@ def cmd_list(a):
         print(json.dumps(rows, ensure_ascii=False))
     else:
         for r in rows:
-            print(f"{r['id']}  {r['scope']:<7} {r['kind']:<10} {r['text']}")
+            print(f"{r['id']}  {r.get('scope', '?'):<7} {r.get('kind', '?'):<10} {r['text']}")
     return 0
 
 

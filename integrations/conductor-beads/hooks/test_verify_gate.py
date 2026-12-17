@@ -1,5 +1,5 @@
 """Tests for verify_gate.py: the Stop hook that blocks ending a turn after a
-risky action (rebuild / docker build / deploy / .env write) until a fresh
+risky action (docker build/compose, .env write, project pattern) until a fresh
 end-to-end verification ran AFTER it.
 
 Unlike guardrails (a pure core), this hook is an I/O script: it reads JSON on
@@ -195,6 +195,32 @@ class VerifyGateTest(unittest.TestCase):
         ])
         self.assertAllowed(proc)
 
+    def test_verify_ok_before_the_risky_action_does_not_cover_it(self):
+        proc = self.run_gate([
+            msg_entry("assistant", text_block("Docs only. VERIFY-OK: docs only")),
+            msg_entry("assistant", tool_use("Bash", command="docker build -t app .")),
+        ])
+        self.assertBlocked(proc)
+
+    def test_verify_ok_in_user_text_does_not_count(self):
+        proc = self.run_gate([
+            msg_entry("assistant", tool_use("Bash", command="docker build -t app .")),
+            msg_entry("user", text_block("what does VERIFY-OK: mean?")),
+        ])
+        self.assertBlocked(proc)
+
+    def test_project_pattern_with_inline_flag_is_used(self):
+        self.write_project_patterns({"risky": ["(?i)deploy\\.sh"]})
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="./DEPLOY.sh"))],
+                             stdin_extra={"cwd": self.dir})
+        self.assertBlocked(proc)
+
+    def test_empty_project_pattern_is_ignored(self):
+        self.write_project_patterns({"risky": ["", "   "]})
+        proc = self.run_gate([msg_entry("assistant", tool_use("Bash", command="git status"))],
+                             stdin_extra={"cwd": self.dir})
+        self.assertAllowed(proc)
+
     # --- frictionless: no risky action at all ---
     def test_no_risky_action_allows(self):
         proc = self.run_gate([
@@ -213,6 +239,22 @@ class VerifyGateTest(unittest.TestCase):
     def test_missing_transcript_path_allows(self):
         proc = self.run_gate(None)
         self.assertAllowed(proc)
+
+    def test_json_that_is_not_an_object_allows(self):
+        for raw in ("null", "[]", "3"):
+            with self.subTest(raw=raw):
+                proc = subprocess.run([sys.executable, HOOK], input=raw, capture_output=True, text=True)
+                self.assertAllowed(proc)
+
+    def test_odd_transcript_lines_do_not_hide_the_risky_action(self):
+        tpath = os.path.join(self.dir, "transcript.jsonl")
+        with open(tpath, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(msg_entry("assistant", tool_use("Bash", command="docker build -t app ."))) + "\n")
+            fh.write("null\n[1, 2]\n7\n" + json.dumps({"message": "plain"}) + "\n")
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        proc = subprocess.run([sys.executable, HOOK], input=json.dumps({"transcript_path": tpath}),
+                              capture_output=True, text=True, env=env)
+        self.assertBlocked(proc)
 
     def test_malformed_stdin_allows(self):
         proc = subprocess.run([sys.executable, HOOK], input="not json{",

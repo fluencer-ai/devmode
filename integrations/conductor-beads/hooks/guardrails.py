@@ -16,6 +16,7 @@ Wire it via Claude Code PreToolUse hooks (see hooks.snippet.json).
 """
 from __future__ import annotations
 
+import bisect
 import json
 import re
 import sys
@@ -26,7 +27,9 @@ from typing import Tuple
 import os as _os
 import shlex as _shlex
 
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$|\))", re.S)
+_HEREDOC_OPEN = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+_HEREDOC_LINE = re.compile(r"^[ \t]*(\w+)[ \t]*(?=\n|\)|\Z)", re.M)  # a line that can close a heredoc
+_INTERPRETER = re.compile(r"\b(python3?|node|ruby|perl|bash|sh|zsh|osascript)\b")
 _READERS = {"cat", "less", "more", "head", "tail", "bat", "strings", "xxd", "od", "hexdump", "nl", "tac", "grep", "egrep",
             "fgrep", "rg", "ag", "sed", "awk", "jq", "yq", "base64", "diff", "sort", "uniq", "cut", "cp", "scp", "openssl",
             "pbcopy", "tee", "dotenv", "python", "python3", "node", "ruby", "perl"}
@@ -56,10 +59,50 @@ def secret_path(arg: str) -> bool:
     return base in ("auth.json", ".netrc", ".pgpass", ".npmrc", ".pypirc", "token", "tokens.json")
 
 
+def _heredocs(text: str, code_only: bool = False):
+    """(start, end) of each heredoc, left to right: `<<WORD`, its line, at least one body line, then the
+    first line that is WORD alone (or WORD before a `)`). An unquoted WORD also closes on a line that is a
+    prefix of it. With code_only, only a heredoc fed to an interpreter on the same line (`python3 - <<EOF`)
+    counts, and its span starts at the interpreter. One pass plus an index of the closing lines, so a long
+    command full of unclosed `<<` stays linear (S5: the regex this replaces backtracked quadratically)."""
+    closers = {}
+    for m in _HEREDOC_LINE.finditer(text):
+        starts, ends = closers.setdefault(m.group(1), ([], []))
+        starts.append(m.start())
+        ends.append(m.end())
+    lengths = sorted({len(w) for w in closers}, reverse=True)
+    pos = 0
+    while (m := _HEREDOC_OPEN.search(text, pos)) is not None:
+        start, seg, pos = m.start(), pos, m.start() + 1
+        if code_only:  # the interpreter sits before this `<<` on its line, with no `<` between
+            seg = max(seg, text.rfind("\n", seg, start) + 1, text.rfind("<", seg, start) + 1)
+            name = _INTERPRETER.search(text, seg, start)
+            if name is None:
+                continue
+            start = name.start()
+        nl, word = text.find("\n", m.end()), m.group(2)
+        sizes = [len(word)] if m.group(1) else [n for n in lengths if n <= len(word)]
+        for n in sizes if nl >= 0 else ():
+            starts, ends = closers.get(word[:n], ((), ()))
+            i = bisect.bisect_left(starts, nl + 2)  # the closing line starts after one body line at least
+            if i < len(starts):
+                yield start, ends[i]
+                pos = ends[i]
+                break
+
+
+def _drop_heredocs(text: str, repl: str) -> str:
+    out, last = [], 0
+    for start, end in _heredocs(text):
+        out += [text[last:start], repl]
+        last = end
+    return "".join(out) + text[last:]
+
+
 def _words(cmd: str, fundo: int = 0):
     """Tokens of the command. Heredoc bodies (text, not commands) are dropped; quoted remote commands
     (`ssh host '...'`, `bash -c "..."`) are opened so their inner commands are checked too."""
-    text = _HEREDOC.sub("<<TEXT ", cmd)
+    text = _drop_heredocs(cmd, "<<TEXT ")
     try:
         lx = _shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
         lx.whitespace, lx.whitespace_split = " \t\r", True
@@ -144,17 +187,32 @@ def reads_secret(cmd: str) -> bool:
             continue
         if any(secret_path(a) for a in args if not a.startswith("-") or exe == "openssl"):
             return True
-    if re.search(r"<\s*\S*\.env\b(?!\.(example|sample|template))", _HEREDOC.sub("", cmd)):
+    if re.search(r"<\s*\S*\.env\b(?!\.(example|sample|template))", _drop_heredocs(cmd, "")):
         return True  # `while read l; do ...; done < .env`
-    for m in _CODE_HEREDOC.finditer(cmd):  # `python3 - <<EOF ... open('.env') ... EOF`: the body is code that runs
-        if any(secret_path(s) for s in _QUOTED.findall(m.group(0))):
+    for start, end in _heredocs(cmd, code_only=True):  # `python3 - <<EOF ... open('.env') ... EOF`: the body runs
+        if any(secret_path(s) for s in _QUOTED.findall(cmd[start:end])):
             return True
     return False
 
 
-_CODE_HEREDOC = re.compile(r"\b(python3?|node|ruby|perl|bash|sh|zsh|osascript)\b[^\n<]*<<-?\s*(['\"]?)(\w+)\2[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$|\))", re.S)
 # Any quoted literal that looks like a path (has a dot or a slash, or names a key); secret_path decides.
 _QUOTED = re.compile(r"['\"`]([^'\"`\s]*(?:[./][^'\"`\s]*|id_[^'\"`\s]*))['\"`]")
+
+
+_ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_ANSI_C_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)
+_ANSI_C_CHAR = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
+
+
+def _ansi_c(cmd: str) -> str:
+    """`cmd` with each `$'...'` (ANSI-C quoting) written as the plain quoted word it spells: `$'\\x72m'` is
+    `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding."""
+    def char(m):
+        e = m.group(1)
+        if e[0] in "xuU":  # with no hex digit bash keeps `\x` as written
+            return chr(min(int(e[1:], 16), 0x10FFFF)) if len(e) > 1 else "\\" + e
+        return chr(int(e, 8)) if e[0] in "01234567" else _ANSI_C_CHAR.get(e, e)
+    return _ANSI_C.sub(lambda m: _shlex.quote(_ANSI_C_ESC.sub(char, m.group(1))), cmd)
 
 
 def _assignments(cmd: str) -> dict:
@@ -172,15 +230,13 @@ _RM_SEGMENT = re.compile(r"[;|&()\n`]+")
 
 
 def _rm_operands(toks):
-    """Operands of the first recursive+forced `rm` in one token list, or None. Flags count only before `--`;
-    a token that starts with `#` opens a shell comment."""
+    """Operands of the first recursive+forced `rm` in one token list, or None. Flags count only before `--`.
+    Comments are already gone (the tokenizers drop them), so a token like a quoted `"#x"` is an operand."""
     for i, t in enumerate(toks):
         if _os.path.basename(t) != "rm":
             continue
         short, longs, operands, opts = "", set(), [], True
         for x in toks[i + 1:]:
-            if x.startswith("#"):
-                break
             if opts and x == "--":
                 opts = False
             elif opts and x.startswith("--"):
@@ -195,9 +251,31 @@ def _rm_operands(toks):
     return None
 
 
+def _uncomment(seg: str) -> str:
+    """`seg` without its shell comment: a `#` that starts a word, outside quotes and not escaped.
+    A `#` inside a word (`/tmp/a#b`, `/tmp/a\\ #b`) or inside quotes (`"#x"`) is literal."""
+    quote, i, word_start = None, 0, True
+    while i < len(seg):
+        c = seg[i]
+        if c == "\\" and quote != "'":
+            i += 2  # the next character is literal, even an escaped space
+            word_start = False
+            continue
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and word_start:
+            return seg[:i]
+        word_start = quote is None and c in " \t\r"
+        i += 1
+    return seg
+
+
 def _split_quoted(seg: str):
+    seg = _uncomment(seg)
     try:
-        return _shlex.split(seg)  # quotes kept as one word; `#` is literal (comments handled above)
+        return _shlex.split(seg)  # quotes kept as one word; the comment is already cut
     except ValueError:
         return [t.strip("'\"") for t in seg.split()]  # a segment cut inside quotes
 
@@ -207,15 +285,16 @@ def rm_recursive_force_targets(cmd: str):
     (-rf, -fr, -r -f, -R -f, --recursive --force). Two readings, both kept: the raw text split at shell
     operators (sees heredoc bodies, `xargs -0`, `timeout 5`), and the parsed simple commands (keeps a quoted
     operand with `(` or `;` whole). An operand list from either reading is judged."""
-    out = []
-    for seg in _RM_SEGMENT.split(cmd):
-        ops = _rm_operands(_split_quoted(seg))
-        if ops is not None:
-            out.append(ops)
-    for w in simple_commands(cmd):
-        ops = _rm_operands(w)
-        if ops is not None:
-            out.append(ops)
+    out, alt = [], _ansi_c(cmd)
+    for text in [cmd] + ([alt] if alt != cmd else []):  # `$'rm' -rf /` is an rm too
+        for seg in _RM_SEGMENT.split(text):
+            ops = _rm_operands(_split_quoted(seg))
+            if ops is not None:
+                out.append(ops)
+        for w in simple_commands(text):
+            ops = _rm_operands(w)
+            if ops is not None:
+                out.append(ops)
     return out
 
 
@@ -271,7 +350,8 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
             return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
         if targets and deletes_outside_temp(cmd):
             return "ask", "R05: recursive force delete outside temp; confirm the scope"
-        if reads_secret(cmd):
+        alt = _ansi_c(cmd)
+        if reads_secret(cmd) or (alt != cmd and reads_secret(alt)):
             return "ask", "R06: reading a possible secret file; confirm"
         return "allow", ""
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):

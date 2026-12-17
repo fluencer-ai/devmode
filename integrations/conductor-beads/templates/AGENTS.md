@@ -75,8 +75,8 @@ Code and exposes the same escape hatches. Each one is a conscious statement,
 never a routine bypass:
 
 - **`VERIFY-OK: <reason>`**: write it in your reply when the Stop verify gate
-  fires after a rebuild/deploy/`.env` change that genuinely needs no end-to-end
-  check.
+  fires after a risky action (a `docker build` or `docker compose` run, a `.env`
+  write, or a project pattern) that genuinely needs no end-to-end check.
 - **`DEVMODE-OK: <reason>`**: write it in your reply when a phase-driving
   `/devmode` turn genuinely does not need the orchestrator.
 - **`# DEVMODE-GUARDRAIL-OK`**: Codex has no interactive "ask", so the PreToolUse

@@ -20,7 +20,7 @@ surfaces.
 **v2 is lean by default.** Only the `/devmode` router and its orchestrator sit
 in the per-turn listing; the 32 skills are hidden and read by path when a phase
 needs them. That is about 110 tokens a turn on Claude Code instead of
-~6,200, and about 50 on Codex and Antigravity (measured with `./setup --report`). See [`CHANGELOG.md`](CHANGELOG.md).
+~6,200, about 105 on Codex and about 50 on Antigravity (measured with `./setup --report`). See [`CHANGELOG.md`](CHANGELOG.md).
 
 📖 **Manual:** the complete usage guide is [`MANUAL.md`](MANUAL.md).
 🇧🇷 **Português:** a mesma íntegra em PT-BR está em [`MANUAL-PT-BR.md`](MANUAL-PT-BR.md).
@@ -164,7 +164,7 @@ What you get in the project:
   Codex app metadata,
 - `conductor/` (product/tech-stack/workflow/tracks + per-track `spec.md`/`plan.md`
   templates), `UBIQUITOUS_LANGUAGE.md`,
-- `.devmode/` (scorecard.py, dashboard.py, goal_brief.py, memory.py) + `devmode-dashboard.html`,
+- `.devmode/` (scorecard.py, dashboard.py, goal_brief.py, beads_doctor.py, memory.py) + `devmode-dashboard.html`,
 - `.beads/memories.jsonl`, the orchestrator's project memory,
 - the deterministic hooks wired into `.claude/settings.json` and, when trusted
   in Codex, `.codex/hooks.json`.
@@ -423,7 +423,7 @@ out with `--no-session-hook`) and joins Codex with the gates:
 | Hook | Event | What it does |
 |---|---|---|
 | [`guardrails.py`](integrations/conductor-beads/hooks/guardrails.py) | PreToolUse | **Blocks** `sudo`, force-push, `--no-verify`, `rm -rf` at root, writes to `.env`/`.git`/secrets; **asks** on `reset --hard`, scoped `rm -rf`, secret reads |
-| [`verify_gate.py`](integrations/conductor-beads/hooks/verify_gate.py) | Stop | Blocks ending a turn after a rebuild/deploy/restart/`.env` change **with no fresh end-to-end check after it**: `verification-before-completion`, enforced |
+| [`verify_gate.py`](integrations/conductor-beads/hooks/verify_gate.py) | Stop | Blocks ending a turn after a `docker build`, a `docker compose` build/up/restart/down, a `.env` write or a project `risky` pattern from `.devmode/verify-gate.json` **with no fresh end-to-end check after it**: `verification-before-completion`, enforced |
 | [`devmode_phase_gate.py`](integrations/conductor-beads/hooks/devmode_phase_gate.py) | Stop | Enforces the ceremony: auto-refreshes the dashboard from the scorecard and blocks a full `/devmode` turn that bypassed the orchestrator |
 | [`session_resume.py`](integrations/conductor-beads/hooks/session_resume.py) | SessionStart | Injects a **warm-resume** hint (last phase, score, active track, next action) from `.devmode/scorecard.json`: read-only, fail-open (a fresh session starts where the loop left off) |
 
@@ -479,18 +479,27 @@ devmode/
 ├── MANUAL-PT-BR.md              # the full usage manual (Portuguese)
 ├── ATTRIBUTION.md               # per-artifact third-party credits
 ├── LICENSE                      # MIT
+├── CHANGELOG.md                 # what changed, release by release
+├── VERSION                      # the pack version setup and update report
+├── setup                        # global install into ~/.devmode and the host folders
 ├── skills/                      # 32 skills (each: SKILL.md + sibling .md files + optional assets/)
 ├── .agents/                     # 8 subagent definitions + Codex repo-skill exposure
 ├── .claude/                     # mirrors (commands/agents) so /devmode works here too
 ├── .codex/                      # Codex config, custom-agent adapters, and hook adapter
 ├── scripts/
 │   ├── audit_skills.py          # pack auditor (consistency, links, overlap, budgets)
+│   ├── build_skill_index.py     # writes references/skill-index.md from the frontmatter
+│   ├── devmode_setup.py         # what ./setup runs (install, check, report, uninstall)
+│   ├── memory.py                # append-only project + personal memory
 │   ├── scorecard.py             # per-phase 5-criteria self-scoring + trend
 │   ├── dashboard.py             # self-contained HTML dashboard generator
-│   └── goal_brief.py            # /goal–/plan brief scaffold + ≤3800-char budget check
+│   ├── goal_brief.py            # /goal–/plan brief scaffold + ≤3800-char budget check
+│   └── beads_doctor.py          # proves the Beads memory layer is live in a project
 ├── references/
 │   ├── foundations.md           # the principles + reading list
-│   └── failure-modes.md         # symptom → skill diagnostic table
+│   ├── failure-modes.md         # symptom → skill diagnostic table
+│   └── skill-index.md           # generated one-page map the orchestrator routes from
+├── docs/                        # audit reports and other dated notes
 ├── integrations/
 │   ├── conductor-beads/         # the layer: installer, hooks, templates, /devmode
 │   └── llm-wiki/                # opt-in knowledge module: /devmode wiki (Karpathy LLM Wiki)

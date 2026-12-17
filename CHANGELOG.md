@@ -1,8 +1,41 @@
 # Changelog
 
-## Unreleased (2026-12-12)
+## Unreleased
 
-### Verify gate: project patterns
+Not yet tagged. Newest first.
+
+### Audit fixes (2026-12-16)
+
+- **Verify gate:** `VERIFY-OK` covers only the risky action before it, and only
+  in the agent's own text; a project pattern with an inline flag like `(?i)` no
+  longer crashes the gate; blank project patterns are ignored. A test pins the
+  Codex adapter's patterns to `verify_gate.py`'s.
+- **Phase gate:** the dashboard refresh runs only for a project under the
+  session's cwd or `CLAUDE_PROJECT_DIR`, and only when that root is a project
+  itself (`.git` or `.devmode`, never `/` or home), never a `dashboard.py` from
+  a folder the agent merely read.
+- **Stop and SessionStart hooks:** JSON that is not an object, or odd
+  transcript lines, never crash them; a bad scorecard no longer hides the
+  memory lines.
+- **Scorecard and dashboard:** an invalid entry is refused before saving and an
+  unreadable history is never overwritten; the overall score averages the
+  criteria present; the HTML is written atomically; `dashboard.py` takes
+  `-o/--output`.
+- **Memory:** a damaged line hides only itself; the secret filter also refuses
+  `DB_PASSWORD=`, `*_API_KEY=`, passwords in URLs, Stripe and Google keys and
+  JWTs.
+- **Setup and audit:** `--uninstall` works through a linked repo path;
+  `build_skill_index.py --help` no longer rewrites the index; the audit skips
+  scratch by its place in the repo, not by a word in the absolute path.
+- **Guardrail:** heredocs are scanned in linear time; a quoted or escaped `#`
+  no longer hides the rest of an `rm`; `$'rm'` is read as `rm`.
+- **Codex hooks:** the gate state lives in a private per-user folder and never
+  follows a symlink; the warm resume prints the same lines as on Claude.
+- **Goal brief:** pinned by tests; an unreadable or non-UTF-8 file exits 2.
+- **Docs:** the gate wording matches what it watches, and the README, manuals,
+  AGENTS.md and the integration README list the files and scripts that exist.
+
+### Verify gate: project patterns (2026-12-12)
 
 - The verify gate (`verify_gate.py` and the Codex adapter `codex_hooks.py`) reads
   optional **`.devmode/verify-gate.json`** from the project root:
@@ -13,9 +46,7 @@
 - The built-in lists drop two project-specific commands; a project that needs
   them lists them in its own `verify-gate.json`.
 
-## Unreleased (2026-11-26)
-
-### Memory on by default
+### Memory on by default (2026-11-26)
 
 - The installer wires the **SessionStart memory hook** (`session_resume.py`)
   into `.claude/settings.json` on every install, not only with

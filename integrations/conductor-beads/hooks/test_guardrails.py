@@ -2,9 +2,27 @@
 
 Run:  python3 -m unittest test_guardrails   (from this directory)
 """
+import contextlib
+import os
+import signal
+import time
 import unittest
 
 from guardrails import evaluate
+
+
+_CWD = os.getcwd()
+
+
+def setUpModule():
+    """A relative rm operand is judged against the working directory, and one inside temp is a temp delete
+    (allowed). Judge from the filesystem root, so the results do not depend on where the repo lives
+    (a checkout under /private/tmp would turn every relative `rm -rf build/` into an allow)."""
+    os.chdir(os.path.abspath(os.sep))
+
+
+def tearDownModule():
+    os.chdir(_CWD)
 
 
 def bash(cmd):
@@ -13,6 +31,24 @@ def bash(cmd):
 
 def write(path):
     return evaluate("Write", {"file_path": path})
+
+
+@contextlib.contextmanager
+def deadline(seconds):
+    """Cut a runaway call short (SIGALRM, where the OS has it) so a slow scan fails the test fast."""
+    if not hasattr(signal, "setitimer"):
+        yield
+        return
+
+    def stop(*_):
+        raise AssertionError(f"still running after {seconds:.1f}s")
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 class GuardrailTest(unittest.TestCase):
@@ -75,6 +111,34 @@ class GuardrailTest(unittest.TestCase):
         for cmd in ('rm -rf "/tmp/cache old"', "rm -rf /tmp/cache # cleanup"):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
 
+    def test_a_quoted_hash_is_not_a_comment(self):
+        for cmd in ('rm -rf "#x" /', "rm -rf '#x' /", 'rm -rf "a #x" /', "rm -rf \\#x /"):
+            self.assertEqual(bash(cmd)[0], "deny", cmd)
+        for cmd in ("ls # rm -rf /", "ls #rm -rf /", "rm -rf /tmp/x # /"):
+            self.assertEqual(bash(cmd)[0], "allow", cmd)
+
+    def test_ansi_c_quoting_is_read_as_the_word_it_spells(self):
+        for cmd in ("$'rm' -rf /", "$'r'm -rf /", "$'\\x72m' -rf /", "bash -c \"$'rm' -rf /\""):
+            self.assertEqual(bash(cmd)[0], "deny", cmd)
+        self.assertEqual(bash("cat $'." + "env'")[0], "ask")
+        self.assertEqual(bash("echo $'a\\tb'")[0], "allow")
+
+    def test_a_bare_hex_escape_does_not_open_the_guard(self):
+        # `$'\x'` with no hex digit is legal bash (it prints `\x`); it must not
+        # crash the reader, since the hook fails open on a crash.
+        for esc in ("\\x", "\\u", "\\U", "\\xZ"):
+            for cmd in (f"echo $'{esc}' ; rm -rf /", f"rm -rf / $'{esc}'"):
+                self.assertEqual(bash(cmd)[0], "deny", cmd)
+            self.assertEqual(bash(f"rm -rf /etc $'{esc}'")[0], "ask")
+        self.assertEqual(bash("echo $'\\U' && cat ." + "env")[0], "ask")
+
+    def test_an_escaped_space_before_a_hash_does_not_start_a_comment(self):
+        # In bash `/tmp/a\ #b` is one word, `/tmp/a #b`; the `/` after it is a target.
+        self.assertEqual(bash("rm -rf /tmp/a\\ #b /")[0], "deny")
+        self.assertEqual(bash("rm -rf /tmp/a\\ #b ~")[0], "deny")
+        self.assertEqual(bash("rm -rf /tmp/a\\ #b /etc")[0], "ask")
+        self.assertEqual(bash("rm -rf /tmp/a\\\\ #b /")[0], "allow")  # `\\` then a real comment
+
     def test_code_heredoc_reading_a_secret_file_asks(self):
         for name in ("credentials.prod.json", "id_rsa.backup", "id_rsa"):
             self.assertEqual(bash(f"python3 - <<EOF\nopen('{name}').close()\nEOF")[0], "ask", name)
@@ -114,6 +178,27 @@ class GuardrailTest(unittest.TestCase):
             self.assertEqual(bash(cmd)[0], "ask", cmd)
         for cmd in (f'echo "cat {env}"', f'git commit -m "see {env} docs; cat later"'):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
+
+    # S5: a long command full of unclosed heredocs is judged in linear time, not stalled by backtracking.
+    # The bound is relative to a plain command of the same length, so a busy machine does not fail it;
+    # a load spike gets up to three tries (a quadratic scan takes minutes at this size, so it never passes).
+    def test_long_pathological_heredoc_command_is_judged_in_linear_time(self):
+        size = 50000
+        for unit in ("<<a\n", "cat <<EOF\n", "python3 <<a\n"):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * (size // 18))
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        bash(unit * (size // len(unit)))
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
 
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):

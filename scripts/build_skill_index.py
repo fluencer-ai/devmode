@@ -57,6 +57,13 @@ def render(root=ROOT):
 
 
 def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    unknown = [a for a in argv if a != "--check"]
+    if unknown:
+        print(f"unknown argument: {' '.join(unknown)} (use --check or no argument)", file=sys.stderr)
+        return 2
     text = render()
     if "--check" in argv:
         try:

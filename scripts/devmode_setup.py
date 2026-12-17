@@ -117,7 +117,9 @@ def plan(want, current, repo, managed=(), alive=os.path.exists):
     A live link the user made into the repo is left alone. Returns (actions,
     notes): actions are ("link", src, dest), ("relink", src, dest) or
     ("unlink", dest); notes are human-readable skips."""
-    owned = lambda t: t is not None and (t == repo or t.startswith(repo + os.sep))  # noqa: E731
+    real_repo = os.path.realpath(repo)
+    owned = lambda t: t is not None and (os.path.realpath(t) == real_repo  # noqa: E731
+                                         or os.path.realpath(t).startswith(real_repo + os.sep))
     managed = dict(managed) if isinstance(managed, dict) else dict.fromkeys(managed)
 
     def ours(dest, target):
@@ -235,7 +237,7 @@ def _valid_state(st):
     """Only a shape this installer writes: hosts {host: mode}, links {host: record}."""
     if not isinstance(st, dict) or not isinstance(st.get("hosts"), dict):
         return False
-    if any(h not in HOSTS or m not in ("lean", "full") for h, m in st["hosts"].items()):
+    if any(h not in HOSTS or m not in MODES for h, m in st["hosts"].items()):
         return False
     links = st.get("links", {})
     if not isinstance(links, dict) or any(h not in HOSTS for h in links):
@@ -359,7 +361,8 @@ def main(argv=None, home=None, repo=None, out=print):
     p.add_argument("--uninstall", action="store_true")
     a = p.parse_args(argv)
     home = home or os.path.expanduser("~")
-    repo = repo or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # The real path, so a run through ~/.devmode/repo makes and finds the same links.
+    repo = os.path.realpath(repo or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     st = load_state(home)
     if st is None:
         out(f"stop: {state_path(home)} is not an install record this setup wrote; "

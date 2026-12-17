@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -138,8 +139,10 @@ def _project_patterns(root: str) -> tuple[list[str], list[str]]:
     for key in ("risky", "verify"):
         good = []
         for pat in cfg.get(key) or [] if isinstance(cfg, dict) else []:
+            if not str(pat).strip():
+                continue  # an empty pattern would match every command
             try:
-                re.compile(str(pat))
+                re.compile(str(pat), re.IGNORECASE)
                 good.append(str(pat))
             except re.error:
                 pass
@@ -151,24 +154,61 @@ def _load_project_patterns(root: str) -> None:
     global RISKY_RE, VERIFY_RE
     risky, verify = _project_patterns(root)
     if risky:
-        RISKY_RE = re.compile("|".join([RISKY_RE.pattern] + risky), re.IGNORECASE)
+        RISKY_RE = _AnyOf([RISKY_RE] + risky)
     if verify:
-        VERIFY_RE = re.compile("|".join([VERIFY_RE.pattern] + verify), re.IGNORECASE)
+        VERIFY_RE = _AnyOf([VERIFY_RE] + verify)
+
+
+class _AnyOf:
+    """Match if any pattern matches. Each one compiles on its own, so a project
+    pattern may carry its own inline flags such as (?i)."""
+
+    def __init__(self, patterns):
+        self.res = [p if hasattr(p, "search") else re.compile(p, re.IGNORECASE) for p in patterns]
+
+    def search(self, text):
+        return any(r.search(text) for r in self.res)
+
+
+def _private_dir(path: str) -> bool:
+    """A real directory (not a symlink) that only this user can write to."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    if hasattr(os, "getuid"):
+        return st.st_uid == os.getuid() and not st.st_mode & 0o022
+    return True
 
 
 def _state_path(data: dict[str, Any], root: str) -> str:
+    """Where this session's gate state lives, or "" when that place is not safe.
+    The shared temp dir is writable by every user on the machine, so the default
+    dir is per user, private, and refused if someone else planted it."""
     base = os.environ.get("DEVMODE_CODEX_HOOK_STATE_DIR")
     if not base:
-        base = os.path.join(tempfile.gettempdir(), "devmode-codex-hooks")
+        uid = os.getuid() if hasattr(os, "getuid") else "user"
+        base = os.path.join(tempfile.gettempdir(), f"devmode-codex-hooks-{uid}")
     session = str(data.get("session_id") or "no-session")
     digest = hashlib.sha256(f"{root}\0{session}".encode("utf-8")).hexdigest()[:24]
-    os.makedirs(base, exist_ok=True)
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+    except OSError:
+        return ""
+    if not _private_dir(base):
+        return ""
     return os.path.join(base, f"{digest}.json")
 
 
 def _load_state(path: str) -> dict[str, Any]:
     try:
-        with open(path, encoding="utf-8") as fh:
+        # O_NOFOLLOW: never read state through a planted symlink.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            if os.path.islink(path):  # hosts without O_NOFOLLOW
+                raise OSError("state path is a symlink")
             data = json.load(fh)
         if isinstance(data, dict):
             data.setdefault("seq", 0)
@@ -182,13 +222,23 @@ def _load_state(path: str) -> dict[str, Any]:
 
 
 def _save_state(path: str, state: dict[str, Any]) -> None:
+    """Write via a fresh temp file (O_EXCL, so never through a planted link) and
+    an atomic rename; refuse a state path that is itself a symlink."""
+    if not path or os.path.islink(path):
+        return
     try:
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd, tmp = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=os.path.dirname(path))
+    except Exception:
+        return
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(state, fh)
         os.replace(tmp, path)
     except Exception:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _bump(state: dict[str, Any]) -> int:
@@ -418,13 +468,18 @@ def _user_prompt_submit(data: dict[str, Any], state_path: str) -> int:
 
 
 def _overall(entry: dict[str, Any]) -> float | None:
-    scores = entry.get("scores", {})
+    """Mean of the numeric criterion scores present, or None. A badly shaped
+    scores field drops the score, not the whole hint. session_resume.py carries
+    the Claude copy; test_session_resume.WarmResumeParityTest keeps them in step."""
+    scores = entry.get("scores")
+    if not isinstance(scores, dict):
+        return None
     vals = []
     for c in CRITERIA:
-        try:
-            vals.append(scores[c]["score"])
-        except Exception:
-            pass
+        item = scores.get(c)
+        score = item.get("score") if isinstance(item, dict) else None
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            vals.append(score)
     return round(sum(vals) / len(vals), 1) if vals else None
 
 
@@ -434,15 +489,15 @@ def _warm_resume(root: str) -> str:
             hist = json.load(fh)
     except Exception:
         return ""
-    if not hist:
+    if not isinstance(hist, list) or not hist or not isinstance(hist[-1], dict):
         return ""
     last = hist[-1]
     lines = ["[devmode] Warm resume, pick up where the loop left off:"]
     overall = _overall(last)
     suffix = f" ({overall}/10)" if overall is not None else ""
     if last.get("summary"):
-        suffix += f" - {last['summary']}"
-    lines.append(f"  - Last phase: {last.get('phase', '?')}{suffix}")
+        suffix += f": {last['summary']}"
+    lines.append(f"  • Last phase: {last.get('phase', '?')}{suffix}")
     tracks = [
         d
         for d in glob.glob(os.path.join(root, "conductor", "tracks", "*"))
@@ -450,13 +505,14 @@ def _warm_resume(root: str) -> str:
     ]
     if tracks:
         latest = max(tracks, key=os.path.getmtime)
-        lines.append(f"  - Active track: {os.path.basename(latest)}")
-    recs = last.get("recommendations") or {}
+        lines.append(f"  • Active track: {os.path.basename(latest)}")
+    recs = last.get("recommendations")
+    recs = recs if isinstance(recs, dict) else {}
     for c in CRITERIA:
         if recs.get(c):
-            lines.append(f"  - Next ({c}): {recs[c]}")
+            lines.append(f"  • Next ({c}): {recs[c]}")
             break
-    lines.append("  - Full picture: open devmode-dashboard.html (refresh: python3 .devmode/dashboard.py .)")
+    lines.append("  • Full picture: open devmode-dashboard.html (refresh: python3 .devmode/dashboard.py .)")
     return "\n".join(lines)
 
 
@@ -483,7 +539,13 @@ def _memory_prime(root: str) -> str:
 
 
 def _session_start(root: str) -> int:
-    text = "\n".join(t for t in (_warm_resume(root), _memory_prime(root)) if t)
+    parts = []
+    for block in (_warm_resume, _memory_prime):  # each fails open on its own
+        try:
+            parts.append(block(root))
+        except Exception:
+            pass
+    text = "\n".join(t for t in parts if t)
     if text:
         print(text)
     return _allow()
@@ -523,7 +585,7 @@ def _stop(data: dict[str, Any], root: str, state_path: str) -> int:
     ):
         _save_state(state_path, state)
         return _stop_block(
-            "devmode gate: a risky action ran (rebuild/docker build/deploy/.env), "
+            "devmode gate: a risky action ran (docker build/compose, .env, or a project pattern), "
             "but no fresh end-to-end verification has run after it. Run a real "
             "check and show the evidence, or write VERIFY-OK: <reason> if it does "
             "not apply."

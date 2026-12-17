@@ -28,8 +28,10 @@
 #                        needs it (Codex lists every linked description per turn).
 #   --with-conductor     Clone upstream Conductor-Beads and copy its slash commands
 #                        + conductor/beads skills (skip if installed globally).
-#   --with-guardrails    Install the deterministic PreToolUse guardrail hook and
-#                        wire it into .claude/settings.json (gates-as-code).
+#   --with-guardrails    Install the deterministic gates (guardrails.py on
+#                        PreToolUse, verify_gate.py + devmode_phase_gate.py on
+#                        Stop) and wire them into .claude/settings.json and
+#                        .codex/hooks.json (gates-as-code).
 #   --no-session-hook    Don't wire the SessionStart memory hook. By default it is
 #                        wired (Claude), so each session starts with the memory
 #                        primed. Remembered across updates in .devmode/session-hook.
@@ -505,7 +507,7 @@ VERIFY
       SESSION_HOOK_STATUS=" · memory hook: on"
     fi
     warn "guardrails block: sudo, force-push, --no-verify, rm -rf /, writes to .env/.git/secrets; ask: reset --hard, scoped rm -rf, reading secrets."
-    warn "verify-gate (Stop): blocks ending a turn after rebuild/docker build/deploy/.env without a fresh end-to-end check (override: write 'VERIFY-OK: <reason>')."
+    warn "verify-gate (Stop): blocks ending a turn after docker build, docker compose build/up/restart/down, a .env write or a .devmode/verify-gate.json pattern, without a fresh end-to-end check (override: write 'VERIFY-OK: <reason>')."
     warn "phase-gate (Stop): auto-refreshes devmode-dashboard.html from .devmode/scorecard.json, and blocks ending a full /devmode turn that did NOT delegate to the devmode-orchestrator agent (override: write 'DEVMODE-OK: <reason>')."
     if [ "$SESSION_OFF" -eq 0 ]; then
       warn "session-resume (SessionStart): injects a warm-resume hint (last phase, score, active track, next action) from .devmode/scorecard.json; read-only, fail-open."

@@ -59,16 +59,55 @@ def delta(cur: float, prev: float | None) -> str:
         else (f"{G}▲+{d:.1f}{OFF}" if d > 0 else f"{R}▼{d:.1f}{OFF}")
 
 
+class HistoryError(Exception):
+    """The history file exists but cannot be read: never overwrite it."""
+
+
 def load() -> list:
     try:
-        return json.load(open(HISTORY))
-    except Exception:
+        with open(HISTORY, encoding="utf-8") as fh:
+            hist = json.load(fh)
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError) as e:
+        raise HistoryError(f"{HISTORY} is unreadable ({e}); fix or move it, or run --reset") from e
+    if not isinstance(hist, list):
+        raise HistoryError(f"{HISTORY} is not a list; fix or move it, or run --reset")
+    return hist
+
+
+def problem(entry) -> str | None:
+    """Why an entry cannot be recorded, or None when it is fine."""
+    if not isinstance(entry, dict):
+        return "the JSON must be an object"
+    scores = entry.get("scores")
+    if not isinstance(scores, dict):
+        return "JSON needs a 'scores' object"
+    for c, v in scores.items():
+        s = v.get("score") if isinstance(v, dict) else None
+        if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 10:
+            return f"scores.{c} must be an object with a 'score' from 0 to 10"
+    return None
 
 
 def save(hist: list) -> None:
     os.makedirs(os.path.dirname(HISTORY), exist_ok=True)
     json.dump(hist, open(HISTORY, "w"), indent=2)
+
+
+def scores_of(entry) -> dict:
+    """The well-formed scores of a stored entry. Older histories wrote bare
+    numbers ({"correctness": 8}); those, and any odd shape, are left out of
+    what is drawn, never rewritten in the file."""
+    scores = entry.get("scores") if isinstance(entry, dict) else None
+    if not isinstance(scores, dict):
+        return {}
+    out = {}
+    for c, v in scores.items():
+        s = v.get("score") if isinstance(v, dict) else None
+        if not isinstance(s, bool) and isinstance(s, (int, float)):
+            out[c] = v
+    return out
 
 
 def overall(scores: dict) -> float:
@@ -77,8 +116,8 @@ def overall(scores: dict) -> float:
 
 
 def render(entry: dict, prev: dict | None) -> None:
-    scores = entry["scores"]
-    pscores = prev["scores"] if prev else {}
+    scores = scores_of(entry)
+    pscores = scores_of(prev)
     print(f"\n{B}╭─ devmode scorecard · Phase: {entry.get('phase','?')} ─────────────────────────────{OFF}")
     if entry.get("summary"):
         print(f"  {DIM}Overview:{OFF} {entry['summary']}")
@@ -96,6 +135,7 @@ def render(entry: dict, prev: dict | None) -> None:
 
 
 def final(hist: list) -> None:
+    hist = [e for e in hist if isinstance(e, dict)]
     if not hist:
         print("No scorecard history yet.")
         return
@@ -103,10 +143,10 @@ def final(hist: list) -> None:
     render(hist[-1], hist[-2] if len(hist) > 1 else None)
     # trend per phase
     print(f"  {DIM}Trend (overall):{OFF} " +
-          "  →  ".join(f"{e.get('phase','?')} {overall(e['scores'])}" for e in hist))
+          "  →  ".join(f"{e.get('phase','?')} {overall(scores_of(e)) if scores_of(e) else 'n/a'}" for e in hist))
     # recommendations (agent-authored, carried on the last entry)
-    recs = hist[-1].get("recommendations") or {}
-    if recs:
+    recs = hist[-1].get("recommendations")
+    if isinstance(recs, dict) and recs:
         print(f"\n{B}Recommendations to strengthen each criterion:{OFF}")
         for c in CRITERIA:
             if recs.get(c):
@@ -123,8 +163,13 @@ def main() -> int:
             pass
         print("scorecard history reset.")
         return 0
+    try:
+        hist = load()
+    except HistoryError as e:
+        print(e, file=sys.stderr)
+        return 2
     if "--final" in args:
-        final(load())
+        final(hist)
         return 0
     raw = sys.stdin.read()
     try:
@@ -132,11 +177,11 @@ def main() -> int:
     except Exception as e:
         print(f"invalid JSON: {e}", file=sys.stderr)
         return 1
-    if "scores" not in entry:
-        print("JSON needs a 'scores' object", file=sys.stderr)
+    why = problem(entry)
+    if why:
+        print(why, file=sys.stderr)
         return 1
-    hist = load()
-    prev = hist[-1] if hist else None
+    prev = next((e for e in reversed(hist) if isinstance(e, dict)), None)
     hist.append(entry)
     save(hist)
     render(entry, prev)

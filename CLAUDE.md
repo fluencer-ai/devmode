@@ -223,8 +223,9 @@ that base: the base stays the source of truth:
 - **Enforcement, not advice (the gates bite).** `--with-guardrails` wires the
   deterministic hooks into `.claude/settings.json`: a **PreToolUse guardrail**
   (`guardrails.py`, blocks dangerous ops); a **Stop `verify_gate.py`** that
-  *blocks ending a turn* after a rebuild / `docker build` / deploy / restart / `.env`
-  change with no fresh end-to-end check after it, making
+  *blocks ending a turn* after a `docker build`, a `docker compose`
+  build/up/restart/down, a `.env` write or a project `risky` pattern from `.devmode/verify-gate.json` with no fresh
+  end-to-end check after it, making
   [`verification-before-completion`](skills/verification-before-completion/SKILL.md)
   enforced rather than advisory; and a **Stop `devmode_phase_gate.py`** that
   enforces the *ceremony* (the part most easily skipped under pressure): it

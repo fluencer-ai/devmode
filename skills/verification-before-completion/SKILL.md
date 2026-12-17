@@ -135,7 +135,9 @@ verifying the thing you *edited* instead of the thing that's *executing*:
 Rule of thumb: **observe the live system reflecting your change** (its actual env,
 output, or behavior) before you call it done. The config on disk is a hypothesis;
 the running process is the evidence. (In devmode projects this is enforced by the
-`verify_gate.py` Stop hook after rebuild/deploy/restart/`.env` changes.)
+`verify_gate.py` Stop hook after a `docker build`, a `docker compose`
+build/up/restart/down, a `.env` write, or a pattern the project lists in
+`.devmode/verify-gate.json`.)
 
 ## Rationalizations
 

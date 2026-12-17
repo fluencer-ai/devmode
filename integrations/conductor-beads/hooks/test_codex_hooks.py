@@ -19,7 +19,7 @@ MEMORY = next((p for p in (os.path.join(HERE, "..", "..", "..", "scripts", "memo
                if os.path.isfile(p)), None)
 
 
-class CodexHooksTest(unittest.TestCase):
+class HookCase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.state = tempfile.mkdtemp()
@@ -29,7 +29,7 @@ class CodexHooksTest(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
         shutil.rmtree(self.state, ignore_errors=True)
 
-    def run_hook(self, payload):
+    def run_hook(self, payload, env=None):
         data = {
             "session_id": "sess-1",
             "turn_id": "turn-1",
@@ -37,7 +37,8 @@ class CodexHooksTest(unittest.TestCase):
             "permission_mode": "dontAsk",
         }
         data.update(payload)
-        env = dict(os.environ, DEVMODE_CODEX_HOOK_STATE_DIR=self.state)
+        if env is None:
+            env = dict(os.environ, DEVMODE_CODEX_HOOK_STATE_DIR=self.state)
         return subprocess.run(
             [sys.executable, HOOK],
             input=json.dumps(data),
@@ -62,6 +63,8 @@ class CodexHooksTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["decision"], "block")
 
+
+class CodexHooksTest(HookCase):
     def test_pretool_denies_sudo(self):
         proc = self.run_hook(
             {
@@ -142,6 +145,16 @@ class CodexHooksTest(unittest.TestCase):
         self.write_project_patterns("{not json")
         self.post_bash("docker build -t app .", {"exit_code": 0})
         self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
+    def test_project_pattern_with_inline_flag_is_used(self):
+        self.write_project_patterns({"risky": [r"(?i)deploy\.sh"]})
+        self.post_bash("./DEPLOY.sh", {"exit_code": 0})
+        self.assert_blocked(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
+
+    def test_empty_project_pattern_is_ignored(self):
+        self.write_project_patterns({"risky": ["", "   "]})
+        self.post_bash("git status", {"exit_code": 0})
+        self.assert_allowed(self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"}))
 
     def test_invalid_regex_is_skipped_and_valid_one_applies(self):
         self.write_project_patterns({"risky": ["(unclosed", r"\./build\.sh\b"]})
@@ -329,6 +342,121 @@ class CodexHooksTest(unittest.TestCase):
             else:
                 os.environ["DEVMODE_HOME"] = old
         self.assertIn("Reply in PT-BR", proc.stdout)
+
+
+    def test_session_start_bad_scorecard_still_primes_memory(self):
+        if MEMORY is None:
+            self.skipTest("devmode's memory.py is not next to this hook")
+        d = os.path.join(self.dir, ".devmode")
+        os.makedirs(d)
+        shutil.copy(MEMORY, os.path.join(d, "memory.py"))
+        env = dict(os.environ, DEVMODE_HOME=self.state, DEVMODE_MEMORY_NO_BD="1")
+        subprocess.run([sys.executable, os.path.join(d, "memory.py"), "add", "Reply in PT-BR",
+                        "--scope", "global", "--root", self.dir], env=env, check=True,
+                       capture_output=True)
+        os.environ["DEVMODE_HOME"], old = self.state, os.environ.get("DEVMODE_HOME")
+        try:
+            for bad in ('{"not": "a list"}', "[1, 2]", '[{"phase": "Align", "scores": []}]'):
+                with self.subTest(bad=bad):
+                    with open(os.path.join(d, "scorecard.json"), "w") as fh:
+                        fh.write(bad)
+                    proc = self.run_hook({"hook_event_name": "SessionStart"})
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn("Reply in PT-BR", proc.stdout)
+        finally:
+            if old is None:
+                os.environ.pop("DEVMODE_HOME")
+            else:
+                os.environ["DEVMODE_HOME"] = old
+
+class StateFileSafetyTest(HookCase):
+    """The gate state lives in the shared temp dir. Another user on the same
+    machine must not be able to steer it, or make the hook write elsewhere,
+    by planting a symlink there."""
+
+    def state_file(self):
+        self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+        names = [n for n in os.listdir(self.state) if n.endswith(".json")]
+        self.assertEqual(len(names), 1, names)
+        return os.path.join(self.state, names[0])
+
+    def outside(self, content):
+        fd, path = tempfile.mkstemp(dir=self.dir)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(content)
+        return path
+
+    def risky(self):
+        return self.run_hook({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "docker build -t app ."},
+            "tool_response": {"exit_code": 0},
+        })
+
+    def test_symlink_at_the_temp_name_is_not_followed(self):
+        path = self.state_file()
+        target = self.outside("secret")
+        os.symlink(target, path + ".tmp")
+        self.assert_allowed(self.risky())
+        with open(target) as fh:
+            self.assertEqual(fh.read(), "secret")
+
+    def test_symlinked_state_file_is_neither_read_nor_written(self):
+        path = self.state_file()
+        planted = json.dumps({"seq": 100, "last_risky": 50, "last_verify": -1, "turns": {}})
+        target = self.outside(planted)
+        os.remove(path)
+        os.symlink(target, path)
+        proc = self.run_hook({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        self.assert_allowed(proc)  # the planted "risky action" was not believed
+        self.assertTrue(os.path.islink(path))
+        with open(target) as fh:
+            self.assertEqual(fh.read(), planted)
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "POSIX only")
+    def test_default_state_dir_is_per_user_and_private(self):
+        tmp = tempfile.mkdtemp(dir=self.dir)
+        env = {k: v for k, v in os.environ.items() if k != "DEVMODE_CODEX_HOOK_STATE_DIR"}
+        env["TMPDIR"] = tmp
+        self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "hi"}, env=env)
+        base = os.path.join(tmp, f"devmode-codex-hooks-{os.getuid()}")
+        self.assertTrue(os.path.isdir(base), os.listdir(tmp))
+        self.assertEqual(os.stat(base).st_mode & 0o077, 0)
+        self.assertEqual(len(os.listdir(base)), 1)
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "POSIX only")
+    def test_symlinked_state_dir_is_refused_but_guardrails_still_run(self):
+        tmp = tempfile.mkdtemp(dir=self.dir)
+        elsewhere = tempfile.mkdtemp(dir=self.dir)
+        os.symlink(elsewhere, os.path.join(tmp, f"devmode-codex-hooks-{os.getuid()}"))
+        env = {k: v for k, v in os.environ.items() if k != "DEVMODE_CODEX_HOOK_STATE_DIR"}
+        env["TMPDIR"] = tmp
+        self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "hi"}, env=env)
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assert_denied(self.run_hook({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "sudo rm -rf build"},
+        }, env=env))
+
+
+class GatePatternSyncTest(unittest.TestCase):
+    """The Codex Stop gate must judge risky and verify steps exactly as
+    verify_gate.py does; the two copies drifting is a silent hole."""
+
+    def load(self, name):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_codex_uses_the_same_risky_verify_and_env_patterns(self):
+        claude, codex = self.load("verify_gate"), self.load("codex_hooks")
+        self.assertEqual(codex.RISKY_RE.pattern, "|".join(claude.RISKY))
+        self.assertEqual(codex.VERIFY_RE.pattern, "|".join(claude.VERIFY))
+        self.assertEqual(codex.ENV_WRITE_RE.pattern, claude.ENV_WRITE.pattern)
 
 
 if __name__ == "__main__":

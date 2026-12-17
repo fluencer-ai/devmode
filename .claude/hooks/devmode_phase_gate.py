@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -59,8 +60,8 @@ def devmode_args(text: str) -> str:
 
 
 def iter_blocks(entry):
-    msg = (entry or {}).get("message") or {}
-    content = msg.get("content")
+    msg = entry.get("message") if isinstance(entry, dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, list):
         return content
     if isinstance(content, str):
@@ -90,6 +91,39 @@ def find_project(file_blobs, cwd):
     return None
 
 
+def command_tokens(cmd: str) -> list:
+    """Split a Bash command into shell words, so the path regexes in
+    find_project see one path at a time, not 'echo hi && python3 /proj'.
+    Operators (&&, ;, |, >) split too; quotes keep a path with spaces whole."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return cmd.split()
+
+
+def inside_session(proj: str, cwd: str) -> bool:
+    """True when proj sits under the session's own project (cwd or
+    CLAUDE_PROJECT_DIR). The transcript can name any folder the agent read,
+    so a project found only there is never trusted to run its own code. A
+    root counts only when it is a project itself (it has .git or .devmode):
+    a session opened in /, the home folder or a plain folder of clones
+    trusts nothing below it."""
+    real = os.path.realpath(proj)
+    plain = {os.path.realpath(os.sep), os.path.realpath(os.path.expanduser("~"))}
+    for root in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")):
+        if not root:
+            continue
+        root = os.path.realpath(root)
+        if root in plain or not any(os.path.exists(os.path.join(root, m))
+                                    for m in (".git", ".devmode")):
+            continue
+        if real == root or real.startswith(root + os.sep):
+            return True
+    return False
+
+
 def refresh_dashboard(proj: str) -> None:
     try:
         sc = os.path.join(proj, ".devmode", "scorecard.json")
@@ -109,6 +143,8 @@ def main() -> None:
     try:
         data = json.load(sys.stdin)
     except Exception:
+        allow()
+    if not isinstance(data, dict):
         allow()
     if data.get("stop_hook_active"):
         allow()
@@ -132,7 +168,7 @@ def main() -> None:
     override_idx = -1          # last DEVMODE-OK override (assistant)
 
     for i, e in enumerate(entries):
-        if not e:
+        if not isinstance(e, dict):
             continue
         typ = e.get("type")
         for b in iter_blocks(e):
@@ -142,7 +178,9 @@ def main() -> None:
             txt = b.get("text") if isinstance(b.get("text"), str) else ""
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
             if bt == "tool_use":
-                for v in (inp.get("file_path", ""), inp.get("command", "")):
+                cmd = inp.get("command", "")
+                words = command_tokens(cmd) if isinstance(cmd, str) else []
+                for v in [inp.get("file_path", "")] + words:
                     if isinstance(v, str) and (".devmode" in v or "devmode-dashboard" in v):
                         file_blobs.append(v)
                 if b.get("name") in ("Task", "Agent") and inp.get("subagent_type") == "devmode-orchestrator":
@@ -160,8 +198,10 @@ def main() -> None:
                     override_idx = i
 
     # 1) keep the dashboard fresh: no excuses.
+    #    Only a project inside this session: dashboard.py is code, and a folder
+    #    the agent merely read (a cloned repo) must not get to run it.
     proj = find_project(file_blobs, cwd)
-    if proj:
+    if proj and inside_session(proj, cwd):
         refresh_dashboard(proj)
 
     # 2) enforce orchestrator delegation on a full /devmode turn.

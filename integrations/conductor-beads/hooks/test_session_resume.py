@@ -129,6 +129,89 @@ class SessionResumeTest(unittest.TestCase):
 
 
 
+def load(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+GOOD = entry("Implement", scores=FULL_SCORES, summary="login core landed",
+             recommendations={"design": "split the parser"})
+# Good, empty and badly shaped scorecards: both warm-resume copies must agree.
+SCORECARDS = [
+    [GOOD],
+    [entry("Align", summary="old"), entry("Refactor", scores={"testing": 6})],
+    [entry("Align")],
+    [],
+    {"not": "a list"},
+    [1, 2],
+    [GOOD, "last is not a dict"],
+    [{"phase": "Align", "scores": []}],
+    [{"phase": "Align", "scores": None}],
+    [{"phase": "Align", "scores": "design"}],
+    [{"phase": "Align", "scores": {"correctness": 8}}],
+    [{"phase": "Align", "scores": {"correctness": {"score": "8"}, "design": {"score": 6}}}],
+    [{"phase": "Align", "scores": {"correctness": {"score": True}, "design": {}}}],
+    [{"phase": "Align", "recommendations": ["not", "a", "dict"]}],
+    [{"phase": "Align", "recommendations": "fix it"}],
+    [{"summary": "no phase", "recommendations": {"safety": "pin deps"}}],
+    "not valid json {{{",
+    None,  # no scorecard file at all
+]
+
+
+class WarmResumeParityTest(unittest.TestCase):
+    """session_resume.py (Claude) and codex_hooks.py (Codex) each carry the
+    warm-resume block, since they install to different dirs. Pin them to one
+    behavior: the same lines for the same scorecard, good or bad."""
+
+    def setUp(self):
+        if not os.path.isfile(os.path.join(HERE, "codex_hooks.py")):
+            self.skipTest("codex_hooks.py is not next to this hook")
+        self.claude, self.codex = load("session_resume"), load("codex_hooks")
+
+    def lines(self, root):
+        try:
+            claude = self.claude.resume_block(root)
+        except Exception as exc:
+            claude = f"raised {exc!r}"
+        try:
+            codex = self.codex._warm_resume(root).splitlines()
+        except Exception as exc:
+            codex = f"raised {exc!r}"
+        return claude, codex
+
+    def test_same_lines_for_the_same_scorecard(self):
+        for card in SCORECARDS:
+            with self.subTest(card=card):
+                root = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, root, True)
+                if card is not None:
+                    os.makedirs(os.path.join(root, ".devmode"))
+                    with open(os.path.join(root, ".devmode", "scorecard.json"), "w") as fh:
+                        fh.write(card if isinstance(card, str) else json.dumps(card))
+                d = os.path.join(root, "conductor", "tracks", "auth-login")
+                os.makedirs(d)
+                open(os.path.join(d, "spec.md"), "w").close()
+                claude, codex = self.lines(root)
+                self.assertIsInstance(claude, list)
+                self.assertEqual(claude, codex)
+
+    def test_a_bad_field_drops_only_that_field(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, ".devmode"))
+        with open(os.path.join(root, ".devmode", "scorecard.json"), "w") as fh:
+            json.dump([{"phase": "Align", "summary": "s",
+                        "scores": {"correctness": 8, "design": {"score": 6}},
+                        "recommendations": "fix it"}], fh)
+        claude, codex = self.lines(root)
+        self.assertEqual(claude[1], "  \u2022 Last phase: Align (6.0/10): s")
+        self.assertEqual(claude, codex)
+
+
 class MemoryPrimeTest(unittest.TestCase):
     """The hook also prints the memory block when .devmode/memory.py is present."""
 
@@ -177,6 +260,18 @@ class MemoryPrimeTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0)
         self.assertFalse(os.path.exists(marker))
         self.assertNotIn("fake", out.stdout)
+
+    def test_a_bad_scorecard_does_not_hide_the_memory(self):
+        subprocess.run([sys.executable, os.path.join(self.root, ".devmode", "memory.py"), "add",
+                        "Reply in PT-BR", "--kind", "preference", "--scope", "global",
+                        "--root", self.root], env=self.env, check=True, capture_output=True)
+        for bad in ('[{"phase": "Align", "scores": {"correctness": 8}}]', '{"not": "a list"}', "[1, 2]"):
+            with self.subTest(bad=bad):
+                with open(os.path.join(self.root, ".devmode", "scorecard.json"), "w") as fh:
+                    fh.write(bad)
+                out = self.hook()
+                self.assertEqual(out.returncode, 0)
+                self.assertIn("Reply in PT-BR", out.stdout)
 
     def test_silent_with_empty_memory(self):
         self.assertEqual(self.hook().stdout, "")

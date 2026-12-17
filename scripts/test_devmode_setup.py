@@ -164,6 +164,15 @@ class InstallTest(Base):
         self.assertFalse(os.path.lexists(self.h(".claude", "commands", "devmode.md")))
         self.assertEqual(os.listdir(self.h(".devmode")), ["memories.jsonl"])
 
+    def test_uninstall_through_a_linked_repo_path_removes_the_links(self):
+        self.run_setup("--host", "claude")
+        alias = os.path.join(os.path.dirname(self.repo), "repo-alias")
+        os.symlink(self.repo, alias)
+        self.log = []
+        ds.main(["--uninstall", "--host", "claude"], home=self.home, repo=alias, out=self.log.append)
+        self.assertEqual([], os.listdir(self.h(".claude", "skills")))
+        self.assertFalse(os.path.lexists(self.h(".claude", "commands", "devmode.md")))
+
     def test_report_counts_only_what_the_host_lists(self):
         self.run_setup("--host", "claude")
         self.run_setup("--report")

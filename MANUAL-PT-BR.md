@@ -42,8 +42,8 @@ Dentro de `devmode/` você tem quatro tipos de peça:
 |------|---------|-----------|
 | **32 skills** | 17 de *processo* + 12 de *domínio* + 3 *meta* (`self-scorecard`, `discovery`, `goal-brief`), todas ocultas da listagem e lidas por caminho; a v2 fundiu outras 11 em arquivos-irmãos | `skills/<nome>/SKILL.md` + irmãos, mapa em `references/skill-index.md` |
 | **8 agentes** | Subagentes que encarnam papéis do processo (inclui o painel de review) | `.agents/*.md` |
-| **2 referências** | Fundamentos teóricos e guia de diagnóstico | `references/*.md` |
-| **templates + script** | Modelos (PRD, glossário) + auditor da pack (`scripts/audit_skills.py`) | `skills/*/assets/`, `scripts/` |
+| **3 referências** | Fundamentos teóricos, guia de diagnóstico e o índice de skills gerado | `references/*.md` |
+| **templates + scripts** | Modelos (PRD, glossário) + scripts: setup, memória, índice de skills, auditor da pack, scorecard, dashboard, goal brief, beads doctor | `skills/*/assets/`, `scripts/` |
 
 E o [`CLAUDE.md`](CLAUDE.md) amarra tudo: é o manifesto + a tabela do fluxo.
 Várias skills foram **adaptadas** de projetos MIT: créditos em
@@ -415,7 +415,20 @@ relativos para todas. A configuração Claude continua intacta.
 > (`.beads/memories.jsonl`, criado pelo instalador, espelhado no `bd remember`
 > quando o Beads está ativo).
 
-Em **toda fase**, o orquestrador mostra um **score** (skill `self-scorecard`): resumo do que foi feito + nota 0–10 em 5 critérios (Correctness, Design, Testing, Safety, Clarity) com deltas (`.devmode/scorecard.py`), e atualiza um **dashboard visual** (`.devmode/dashboard.py` → `devmode-dashboard.html`, sem servidor nem registro). O dashboard traz uma **faixa de KPIs**, uma **esteira do workflow** (as fases Align→Refactor, alcançadas/atual), um **timeline por fase**, um **sparkline** da tendência de score, e um **painel de Gates** alimentado por `.devmode/gates.json` (emitido por um `ci/check.sh`). No fim, `--final` dá **recomendações por critério**. O dashboard é **zero-setup,
+> **Instalação global, travas e memória à mão.** `./setup --host auto` liga o
+> devmode em `~/.devmode` e nas pastas de usuário do host uma vez, para todos os
+> projetos (`--check`, `--report`, `--dry-run`, `--uninstall`). `--with-guardrails`
+> no instalador acrescenta as travas determinísticas: `guardrails.py` barra
+> comandos perigosos antes de rodarem, `verify_gate.py` impede encerrar o turno
+> depois de um `docker build`, um `docker compose` ou uma escrita no `.env` sem
+> checagem nova depois (`VERIFY-OK: <motivo>` quando de fato não se aplica), e
+> `devmode_phase_gate.py` atualiza o dashboard e barra um turno de `/devmode` que
+> não delegou ao orquestrador (`DEVMODE-OK: <motivo>`). A memória tem uma CLI
+> pequena: `python3 .devmode/memory.py add "<texto>" --kind preference`
+> (`--scope global` para o que vale em todo projeto), `list --query <palavra>`,
+> `forget <id>`; ela recusa o que parece segredo.
+
+Em **toda fase**, o orquestrador mostra um **score** (skill `self-scorecard`): resumo do que foi feito + nota 0–10 em 5 critérios (Correctness, Design, Testing, Safety, Clarity) com deltas (`.devmode/scorecard.py`), e atualiza um **dashboard visual** (`.devmode/dashboard.py` → `devmode-dashboard.html`, sem servidor nem registro). O dashboard traz uma **faixa de KPIs**, uma **esteira do workflow** (as fases Align→Refactor, alcançadas/atual), um **timeline por fase**, um **sparkline** da tendência de score, e um **painel de Gates** alimentado por `.devmode/gates.json` (emitido pelo seu próprio script de CI). No fim, `--final` dá **recomendações por critério**. O dashboard é **zero-setup,
 sem servidor nem registro**: basta abrir o `devmode-dashboard.html`.
 
 Os 32 skills e 8 agentes são a **base agnóstica de ferramenta**: funcionam

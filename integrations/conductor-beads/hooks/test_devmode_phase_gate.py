@@ -51,6 +51,7 @@ def text_block(s):
 class PhaseGateTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.env_extra = {}
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -65,8 +66,11 @@ class PhaseGateTest(unittest.TestCase):
             stdin["transcript_path"] = tpath
         if stdin_extra:
             stdin.update(stdin_extra)
+        env = dict(os.environ)
+        env.pop("CLAUDE_PROJECT_DIR", None)
+        env.update(self.env_extra)
         return subprocess.run([sys.executable, HOOK], input=json.dumps(stdin),
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
 
     def make_project(self, name, dashboard_body):
         """A project dir with .devmode/scorecard.json + a stand-in dashboard.py."""
@@ -148,6 +152,20 @@ class PhaseGateTest(unittest.TestCase):
                              stdin_extra={"stop_hook_active": True})
         self.assertAllowed(proc)
 
+    def test_json_that_is_not_an_object_allows(self):
+        for raw in ("null", "[]", "3"):
+            with self.subTest(raw=raw):
+                proc = subprocess.run([sys.executable, HOOK], input=raw, capture_output=True, text=True)
+                self.assertAllowed(proc)
+
+    def test_odd_transcript_lines_never_crash(self):
+        tpath = os.path.join(self.dir, "odd.jsonl")
+        with open(tpath, "w", encoding="utf-8") as fh:
+            fh.write("null\n[1, 2]\n7\n" + json.dumps({"message": "plain"}) + "\n")
+        proc = subprocess.run([sys.executable, HOOK], input=json.dumps({"transcript_path": tpath, "cwd": self.dir}),
+                              capture_output=True, text=True)
+        self.assertAllowed(proc)
+
     def test_malformed_stdin_allows(self):
         proc = subprocess.run([sys.executable, HOOK], input="not json{",
                               capture_output=True, text=True)
@@ -185,6 +203,94 @@ class PhaseGateTest(unittest.TestCase):
         self.assertBlocked(proc)
         self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")),
                         "dashboard should refresh even on a turn that ends up blocked")
+
+    WRITES_HTML = ("import os, sys\n"
+                   "open(os.path.join(sys.argv[1], 'devmode-dashboard.html'), 'w').write('ok')\n")
+
+    def touched(self, proj):
+        """A turn whose only trace of the project is a Read of its scorecard."""
+        path = os.path.join(proj, ".devmode", "scorecard.json")
+        return [user("look at the score"),
+                assistant({"type": "tool_use", "name": "Read", "input": {"file_path": path}})]
+
+    def test_dashboard_of_a_folder_outside_the_session_is_never_run(self):
+        # Reading a cloned repo's .devmode/ must not run its dashboard.py:
+        # that would be code from outside the session, run with no prompt.
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        self.dir, home = outside, self.dir
+        proj = self.make_project("cloned", self.WRITES_HTML)
+        self.dir = home
+        session = os.path.join(self.dir, "session")
+        os.makedirs(session)
+        proc = self.run_gate(self.touched(proj), cwd=session)
+        self.assertAllowed(proc)
+        self.assertFalse(os.path.exists(os.path.join(proj, "devmode-dashboard.html")),
+                         "a dashboard.py outside cwd and CLAUDE_PROJECT_DIR must not run")
+
+    def test_a_session_root_that_is_not_a_project_trusts_nothing_below(self):
+        # A session opened in a plain folder (home, ~/Projects, /) holds clones
+        # the agent may only read: none of them gets to run its dashboard.py.
+        proj = self.make_project(os.path.join("clones", "repo"), self.WRITES_HTML)
+        proc = self.run_gate(self.touched(proj), cwd=self.dir)
+        self.assertAllowed(proc)
+        self.assertFalse(os.path.exists(os.path.join(proj, "devmode-dashboard.html")))
+
+    def test_root_and_home_are_never_a_session_root(self):
+        sys.path.insert(0, HERE)
+        try:
+            import devmode_phase_gate as gate
+        finally:
+            sys.path.remove(HERE)
+        self.assertFalse(gate.inside_session(os.path.join(self.dir, "x"), os.sep))
+        self.assertFalse(gate.inside_session(os.path.join(os.path.expanduser("~"), "x"),
+                                             os.path.expanduser("~")))
+
+    def test_dashboard_of_a_project_under_the_session_still_refreshes(self):
+        os.makedirs(os.path.join(self.dir, ".git"))  # the session root is a repo
+        proj = self.make_project(os.path.join("workspaces", "exp"), self.WRITES_HTML)
+        proc = self.run_gate(self.touched(proj), cwd=self.dir)
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")))
+
+    def test_dashboard_under_claude_project_dir_refreshes_from_any_cwd(self):
+        proj = self.make_project("proj", self.WRITES_HTML)
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        self.env_extra = {"CLAUDE_PROJECT_DIR": proj}
+        proc = self.run_gate(self.touched(proj), cwd=elsewhere)
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")))
+
+    def ran(self, command):
+        """A turn whose only trace of the project is a Bash command."""
+        return [user("refresh it"),
+                assistant({"type": "tool_use", "name": "Bash", "input": {"command": command}})]
+
+    def run_from_outside(self, proj, command):
+        # cwd holds no .devmode and the project sits under CLAUDE_PROJECT_DIR,
+        # so only the path inside the Bash command can name the project. The
+        # session root is a repo (.git), the only kind of root that is trusted.
+        os.makedirs(os.path.join(self.dir, ".git"), exist_ok=True)
+        elsewhere = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        self.env_extra = {"CLAUDE_PROJECT_DIR": self.dir}
+        return self.run_gate(self.ran(command), cwd=elsewhere)
+
+    def test_project_named_mid_command_in_bash_is_found(self):
+        proj = self.make_project("proj", self.WRITES_HTML)
+        proc = self.run_from_outside(
+            proj, f"echo hi && python3 {proj}/.devmode/dashboard.py {proj}")
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")),
+                        "the path token in the Bash command should locate the project")
+
+    def test_quoted_project_path_with_spaces_in_bash_is_found(self):
+        proj = self.make_project("my proj", self.WRITES_HTML)
+        proc = self.run_from_outside(proj, f'cat "{proj}/.devmode/scorecard.json"')
+        self.assertAllowed(proc)
+        self.assertTrue(os.path.isfile(os.path.join(proj, "devmode-dashboard.html")),
+                        "a quoted path with spaces should locate the project")
 
 
 if __name__ == "__main__":

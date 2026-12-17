@@ -139,7 +139,7 @@ def main() -> int:
         except FileNotFoundError:
             print(f"{label} not found: {path}", file=sys.stderr)
             return None
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             print(f"cannot read {label} {path}: {exc}", file=sys.stderr)
             return None
 

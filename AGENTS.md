@@ -7,10 +7,14 @@ Code setup, not replace it.
 
 - `CLAUDE.md` remains the canonical devmode manifest: beliefs, workflow, usage
   rules, and project discipline.
-- `.claude/commands/devmode.md` remains the canonical guided command.
+- `.claude/commands/devmode.md` remains the canonical guided command. In this
+  base repo it is an audited mirror: edit
+  `integrations/conductor-beads/commands/devmode.md` and re-copy.
 - `.agents/*.md` remain the canonical role-agent definitions for the base pack.
 - `.claude/agents/devmode-orchestrator.md` remains the canonical orchestrator
-  definition.
+  definition. In this base repo it mirrors
+  `integrations/conductor-beads/agents/devmode-orchestrator.md` (edit there;
+  `python3 scripts/audit_skills.py` flags drift).
 - The Codex files in `.codex/` and `.agents/skills/devmode/` are compatibility
   adapters. If an adapter and its canonical source disagree, follow the
   canonical source and fix the adapter.
@@ -58,8 +62,8 @@ The Codex hooks enforce the same gates as Claude Code and expose the same escape
 hatches. Each one is a conscious statement, never a routine bypass:
 
 - **`VERIFY-OK: <reason>`**: write it in your reply when the Stop verify gate
-  fires after a rebuild/deploy/`.env` change that genuinely needs no end-to-end
-  check.
+  fires after a risky action (a `docker build` or `docker compose` run, a `.env`
+  write, or a project pattern) that genuinely needs no end-to-end check.
 - **`DEVMODE-OK: <reason>`**: write it in your reply when a phase-driving
   `/devmode` turn genuinely does not need the orchestrator.
 - **`# DEVMODE-GUARDRAIL-OK`**: Codex has no interactive "ask", so the PreToolUse

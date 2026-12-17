@@ -8,7 +8,7 @@ without the infrastructure.
 
 Reads (relative to the project root / cwd):
   .devmode/scorecard.json            → the 5-criteria scores + per-phase trend
-  .devmode/gates.json                → last gate-ladder run (written by ci/check.sh)
+  .devmode/gates.json                → last gate-ladder run (written by your own CI script)
   conductor/tracks/<id>/plan.md      → phase/task progress ([ ]/[x]/[~]/[!])
   conductor/tracks/<id>/decisions.md → ADR count
 
@@ -17,6 +17,7 @@ Default output: <project>/devmode-dashboard.html
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import html
 import json
@@ -44,7 +45,19 @@ def load_json(root, name):
 
 
 def scorecard(root):
-    return load_json(root, "scorecard.json") or []
+    """The history, cleaned: only object entries, and only well-formed scores
+    (an entry may legitimately carry no scores, e.g. a phase note)."""
+    hist = load_json(root, "scorecard.json")
+    out = []
+    for e in hist if isinstance(hist, list) else []:
+        if not isinstance(e, dict):
+            continue
+        raw = e.get("scores") if isinstance(e.get("scores"), dict) else {}
+        scores = {c: v for c, v in raw.items()
+                  if isinstance(v, dict) and isinstance(v.get("score"), (int, float))
+                  and not isinstance(v.get("score"), bool)}
+        out.append({**e, "scores": scores})
+    return out
 
 
 SKIP_DIRS = {"archive", ".templates", "track"}  # scaffold/template dirs, not real tracks
@@ -72,7 +85,9 @@ def tracks(root):
 
 
 def overall_of(entry):
-    return round(sum(entry["scores"].get(c, {}).get("score", 0) for c in CRITERIA) / 5, 1)
+    """Average of the criteria present, as scorecard.py and the resume hint do."""
+    vals = [entry["scores"][c]["score"] for c in CRITERIA if c in entry["scores"]]
+    return round(sum(vals) / len(vals), 1) if vals else 0.0
 
 
 def band(x):
@@ -138,8 +153,8 @@ def gates_card(root):
     g = load_json(root, "gates.json")
     if not g:
         return ('<span class="note">-</span>',
-                '<p class="note">No gate run recorded yet. Run <code>ci/check.sh</code>'
-                ': it writes <code>.devmode/gates.json</code>.</p>')
+                '<p class="note">No gate run recorded yet. Have your CI script write '
+                '<code>.devmode/gates.json</code>.</p>')
     items = g.get("gates", [])
     allok = g.get("ok", all(x.get("ok") for x in items)) if items else False
     kpi = '<span class="ok">&#10003; pass</span>' if allok else '<span class="bad">&#10007; fail</span>'
@@ -324,12 +339,18 @@ ul{{margin:8px 0 0;padding-left:18px}} li{{margin:4px 0}}
 </body></html>"""
 
 
-def main():
-    args = [a for a in sys.argv[1:] if a != "-o"]
-    root = next((a for a in args if not a.endswith(".html")), ".")
-    out = next((sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "-o"),
-               os.path.join(root, "devmode-dashboard.html"))
-    open(out, "w", encoding="utf-8").write(render(root))
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Write a static HTML overview of a devmode project.")
+    ap.add_argument("project", nargs="?", default=".", help="project root (default: cwd)")
+    ap.add_argument("-o", "--output", help="output file (default: <project>/devmode-dashboard.html)")
+    ns = ap.parse_args(argv)
+    root = ns.project
+    out = ns.output or os.path.join(root, "devmode-dashboard.html")
+    page = render(root)  # render first: a failure must not truncate the old file
+    tmp = f"{out}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(page)
+    os.replace(tmp, out)
     print(f"dashboard written: {out}")
 
 

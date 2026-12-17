@@ -174,6 +174,32 @@ class GitIgnoredTest(unittest.TestCase):
             self.assertEqual(set(), git_ignored(root))
 
 
+class WalkScopeTest(unittest.TestCase):
+    """Scratch folders are skipped by their place in the repo, not by a word in
+    the absolute path: a clone under /workspaces/ is still audited."""
+
+    def setUp(self):
+        import audit_skills
+        self.audit = audit_skills
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, "workspaces", "devmode")
+        for rel, text in (("README.md", "[x](missing.md)\n"),
+                          ("workspaces/exp/README.md", "[x](gone.md)\n"),
+                          (".claude/worktrees/wt/README.md", "[x](gone.md)\n")):
+            path = os.path.join(self.root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        self.real, self.audit.ROOT = self.audit.ROOT, self.root
+
+    def tearDown(self):
+        self.audit.ROOT = self.real
+        self.tmp.cleanup()
+
+    def test_links_are_checked_under_a_workspaces_parent_and_scratch_is_skipped(self):
+        self.assertEqual(["README.md -> missing.md (broken)"], self.audit.audit_links())
+
+
 class DashboardNoEmDashTest(unittest.TestCase):
     def test_rendered_page_carries_no_em_dash(self):
         scores = {c: {"score": 8, "note": "n"} for c in dashboard.CRITERIA}

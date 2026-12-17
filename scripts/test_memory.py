@@ -116,6 +116,18 @@ class CoreTest(unittest.TestCase):
                    "bearer tokens rotate daily"):
             self.assertFalse(memory.looks_secret(ok), ok)
 
+    def test_looks_secret_catches_env_style_and_vendor_keys(self):
+        jwt = ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+               "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U")
+        for bad in ("DB_PASSWORD=supersecret1", "OPENAI_API_KEY=abcdef123456",
+                    "GITHUB_TOKEN: abcdef123456", "postgres://app:s3cretpw@db:5432/x",
+                    "sk_live_" + "a" * 24, "rk_test_" + "b" * 24, "AIza" + "B" * 35,
+                    "the session token is " + jwt):
+            self.assertTrue(memory.looks_secret(bad), bad)
+        for ok in ("set DB_PASSWORD in the vault", "postgres://localhost:5432/db",
+                   "see https://example.com/docs?page=2", "max tokens: 4096 per call"):
+            self.assertFalse(memory.looks_secret(ok), ok)
+
 
 class CliTest(unittest.TestCase):
     def setUp(self):
@@ -271,6 +283,24 @@ class CliTest(unittest.TestCase):
         rows = json.loads(self.run_cli("list", "--json", "--query", "pnpm").stdout)
         self.assertEqual([r["text"] for r in rows], ["Use pnpm, never npm"])
 
+
+    def test_a_damaged_line_hides_nothing_else(self):
+        self.run_cli("add", "Deploys wait for an explicit OK", "--kind", "decision")
+        path = os.path.join(self.root, ".beads", "memories.jsonl")
+        with open(path, "ab") as fh:
+            fh.write(b'{"id": "m-bad", "text": "caf\xff"}\n')
+            fh.write(b'{"id": "m-hand", "text": "Hand-written note"}\n')
+        out = self.run_cli("prime").stdout
+        self.assertIn("Deploys wait for an explicit OK", out)
+        listed = self.run_cli("list")
+        self.assertNotIn("Traceback", listed.stderr)
+        self.assertIn("Deploys wait for an explicit OK", listed.stdout)
+        self.assertIn("Hand-written note", listed.stdout)
+
+    def test_forget_unknown_id_fails_cleanly(self):
+        p = self.run_cli("forget", "m-0000000000", ok=False)
+        self.assertEqual(1, p.returncode)
+        self.assertNotIn("Traceback", p.stderr)
 
 if __name__ == "__main__":
     unittest.main()
