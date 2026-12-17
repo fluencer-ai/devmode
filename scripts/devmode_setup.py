@@ -37,6 +37,8 @@ import re
 import sys
 import tempfile
 
+import skill_frontmatter
+
 HOSTS = ("claude", "codex", "agy", "cursor")
 MODES = ("lean", "full")
 HOME_LINKS = {"repo": "", "skills": "skills", "agents": ".agents", "references": "references"}
@@ -150,21 +152,18 @@ def plan(want, current, repo, managed=(), alive=os.path.exists):
     return actions, notes
 
 
-_DESC = re.compile(r"^description:\s*(.*?)(?=^[\w-]+:|\Z)", re.M | re.S)
-
-
 def frontmatter(path):
+    """({"hidden": bool}, description) of a skill, agent or command file."""
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
         return {}, ""
-    if not text.startswith("---"):
+    fm = skill_frontmatter.parse(text)
+    if fm is None:
         return {}, ""
-    fm = text.split("---", 2)[1]
-    m = _DESC.search(fm)
-    desc = " ".join(m.group(1).replace(">-", " ").replace("|", " ").split()).strip("'\"") if m else ""
-    return {"hidden": bool(re.search(r"^disable-model-invocation:\s*true\s*$", fm, re.M))}, desc
+    return ({"hidden": skill_frontmatter.hidden(fm)},
+            skill_frontmatter.description(text))
 
 
 def toml_description(path):

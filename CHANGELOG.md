@@ -35,6 +35,22 @@ Not yet tagged. Newest first.
   A `$VAR` value past PATH_MAX stays as written, so `a=$a$a` repeated
   cannot stall the hook past its timeout.
 
+### Scripts (2026-12-16)
+
+- **Goal brief:** `goal_brief.py scaffold` refuses an empty or whitespace-only
+  spec: it exits 2 with one line on stderr and writes nothing, instead of a
+  generic brief.
+- **Hidden flag:** the audit and setup read `disable-model-invocation` the
+  same way (`true` in any case, quoted or not); setup used to accept only a
+  bare lowercase `true`.
+- **One frontmatter reader:** `audit_skills.py`, `build_skill_index.py` and
+  `devmode_setup.py` read a skill's description through
+  `scripts/skill_frontmatter.py`. A quoted value is unwrapped only when it is
+  well formed, a `>`/`|` header is dropped with its indicators, `|` inside the
+  text stays, and a `---` inside a line no longer ends the frontmatter. An
+  empty quoted or empty block description is now reported as missing. The
+  skill index is unchanged.
+
 ### Audit fixes (2026-12-16)
 
 - **Verify gate:** `VERIFY-OK` covers only the risky action before it, and only
