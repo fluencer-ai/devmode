@@ -4,7 +4,8 @@
 #
 # Sourced by both, so a check or a marker can never drift between them. The JSON
 # and TOML edits live in wiring.py next to this file. The sourcing script calls
-# set_target <project-root> before anything that needs DEVMODE_TARGET.
+# set_target <project-root> before anything that needs DEVMODE_TARGET, and
+# defines warn and err.
 
 WIRING="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wiring.py"
 
@@ -14,6 +15,8 @@ set_target() {
   DEVMODE_TARGET="$1"
   DEVMODE_TARGET_REAL="$(cd -P "$1" && pwd -P)"
   ESCAPE_WARNED=" "
+  BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  BACKUP_COUNT=0
 }
 
 # --- symlink containment -----------------------------------------------------
@@ -80,6 +83,35 @@ make_dirs() {
     write_allowed "$dir" && mkdir -p "$dir"
   done
   return 0
+}
+
+# --- backups -----------------------------------------------------------------
+# Whatever devmode is about to replace and the user changed (install --force,
+# or an update over an edited managed skill or file) is moved aside first,
+# under one UTC stamp per run, and each backup is printed. Backups live under
+# .devmode/backups/<stamp>/, never next to the original. Each leading dot
+# becomes `dot-` and the last part gains `.bak`
+# (.claude/skills/tdd -> dot-claude/skills/tdd.bak, CLAUDE.md -> CLAUDE.md.bak),
+# so no host discovers a backed-up skill, CLAUDE.md or AGENTS.md as live.
+
+# back_up <path>: move <path> aside. When .devmode/backups leads outside the
+# project, stop the whole run before anything is replaced.
+back_up() {
+  local path="$1" rel="${1#"$DEVMODE_TARGET"/}" n=1 name backup parent
+  name="$(printf '%s' "$rel" | sed -e 's#^\.#dot-#' -e 's#/\.#/dot-#g').bak"
+  backup="$DEVMODE_TARGET/.devmode/backups/$BACKUP_STAMP/$name"
+  while [ -e "$backup" ] || [ -L "$backup" ]; do
+    backup="$DEVMODE_TARGET/.devmode/backups/$BACKUP_STAMP/$name-$n"; n=$((n + 1))
+  done
+  parent="$(dirname "$backup")"
+  if ! write_allowed "$parent"; then
+    err "cannot keep a backup of $rel (.devmode/backups leads outside the project); stopping before replacing it"
+    exit 1
+  fi
+  mkdir -p "$parent"
+  mv -- "$path" "$backup"
+  BACKUP_COUNT=$((BACKUP_COUNT + 1))
+  warn "backed up $rel -> ${backup#"$DEVMODE_TARGET"/}"
 }
 
 # validate_json_file <path>: 0 when the file is absent or valid JSON.

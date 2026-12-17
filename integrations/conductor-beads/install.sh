@@ -111,31 +111,8 @@ else
   warn "the deterministic gates will NOT be wired."
 fi
 
-# --force never destroys user content silently: whatever it would replace is
-# moved aside first, under one UTC stamp per run, and each backup is printed.
-BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-BACKUP_COUNT=0
-# Backups live under .devmode/backups/<stamp>/, never next to the original.
-# Each leading dot becomes `dot-` and the last part gains `.bak`
-# (.claude/skills/tdd -> dot-claude/skills/tdd.bak, CLAUDE.md -> CLAUDE.md.bak),
-# so no host discovers a backed-up skill, CLAUDE.md or AGENTS.md as live.
-back_up() {
-  local path="$1" rel="${1#"$PROJECT_DIR"/}" n=1 name backup parent
-  name="$(printf '%s' "$rel" | sed -e 's#^\.#dot-#' -e 's#/\.#/dot-#g').bak"
-  backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$name"
-  while [ -e "$backup" ] || [ -L "$backup" ]; do
-    backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$name-$n"; n=$((n + 1))
-  done
-  parent="$(dirname "$backup")"
-  if ! write_allowed "$parent"; then
-    err "cannot keep a backup of $rel (.devmode/backups leads outside the project); stopping before replacing it"
-    exit 1
-  fi
-  mkdir -p "$parent"
-  mv -- "$path" "$backup"
-  BACKUP_COUNT=$((BACKUP_COUNT + 1))
-  warn "backed up ${path#"$PROJECT_DIR"/} -> ${backup#"$PROJECT_DIR"/}"
-}
+# --force never destroys user content silently: back_up (common.sh) moves
+# whatever it would replace aside first, and each backup is printed.
 
 # helper: copy a file only if absent (or --force, after backing up what differs)
 copy_template() {

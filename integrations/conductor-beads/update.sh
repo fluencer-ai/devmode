@@ -221,10 +221,16 @@ mark_managed() {
   local rel="$1"
   is_managed "$rel" || printf '%s\n' "$rel" >> "$MANAGED_FILES"
 }
+# A managed skill or file the user edited (or added files inside) is moved aside
+# by back_up (common.sh) before it is replaced; what already matches the source
+# is replaced with no backup.
 refresh_file() { # refresh_file <source> <destination>
   local src="$1" dst="$2" rel="${2#"$P"/}"
   write_allowed "$dst" || return 1
   if is_managed "$rel" || [ ! -e "$dst" ] || cmp -s "$src" "$dst"; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && ! cmp -s "$src" "$dst"; }; then
+      back_up "$dst"
+    fi
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
     mark_managed "$rel"
@@ -238,6 +244,9 @@ refresh_tree() { # refresh_tree <source-dir> <destination-dir>
   write_allowed "$dst" || return 1
   if is_managed "$rel" || { [ -d "$dst" ] && diff -qr "$src" "$dst" >/dev/null 2>&1; } || \
      { [ ! -e "$dst" ] && [ ! -L "$dst" ]; }; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && ! diff -qr "$src" "$dst" >/dev/null 2>&1; }; then
+      back_up "$dst"
+    fi
     rm -rf -- "$dst"
     mkdir -p "$(dirname "$dst")"
     cp -R "$src" "$dst"
