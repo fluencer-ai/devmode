@@ -35,6 +35,17 @@ Not yet tagged. Newest first.
 - **Docs:** the gate wording matches what it watches, and the README, manuals,
   AGENTS.md and the integration README list the files and scripts that exist.
 
+### Codex guardrail fallback (2026-12-15)
+
+- When no `guardrails.py` loads, the Codex adapter's fallback rule R05 now reads
+  split and long flags (`rm -r -f`, `rm -f -r`, `rm --recursive --force`), as the
+  real rules have done since the 2026-11-23 audit. It also sees `\rm`, a quoted
+  `"rm"`, upper case, and a delete inside quotes or a subshell, and it refuses a
+  root target in any spelling (`$HOME/`, `~/.`, `"/"`).
+- The adapter also loads a `guardrails.py` that sits next to it. Installs keep
+  the two apart, so this matters only when the adapter runs from
+  `integrations/conductor-beads/hooks/` (its tests).
+
 ### Verify gate: project patterns (2026-12-12)
 
 - The verify gate (`verify_gate.py` and the Codex adapter `codex_hooks.py`) reads
