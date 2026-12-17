@@ -668,6 +668,50 @@ class CodexConfigShapeTests(InstallerCase):
 
         self.assertIn("max_concurrent_threads_per_session = 2", path.read_text(encoding="utf-8"))
 
+    def drop_marker(self) -> str:
+        path = self.project / ".codex/config.toml"
+        text = "".join(line for line in path.read_text(encoding="utf-8").splitlines(keepends=True)
+                       if "devmode-managed:" not in line)
+        path.write_text(text, encoding="utf-8")
+        return text
+
+    def test_deleting_the_marker_gives_the_file_to_the_user(self) -> None:
+        # The marker line itself says: delete this line to own the file.
+        self.install()
+        self.assertIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        mine = self.drop_marker()
+
+        proc = self.update()
+
+        self.assertEqual(mine, self.read(".codex/config.toml"), "devmode took the file back")
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        self.assertIn("no devmode marker", proc.stdout + proc.stderr)
+
+        self.update()
+
+        self.assertEqual(mine, self.read(".codex/config.toml"), "a repeat update took the file back")
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+
+    def test_an_old_marker_less_template_is_still_adopted(self) -> None:
+        # An old devmode wrote the template without the marker and kept no
+        # ownership manifest: the first update adopts the unmodified file.
+        self.install()
+        old = self.drop_marker()
+        (self.project / ".devmode/managed-files").unlink()
+
+        self.update()
+
+        adopted = self.read(".codex/config.toml")
+        first, rest = adopted.split("\n", 1)
+        self.assertRegex(first, r"^# devmode-managed: codex-config v\d+")
+        self.assertEqual(old, rest)
+        self.assertIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+
+        proc = self.update()
+
+        self.assertEqual(adopted, self.read(".codex/config.toml"))
+        self.assertIn(".codex/config.toml: already current", proc.stdout)
+
     def test_inline_table_is_left_untouched(self) -> None:
         text = "project_doc_max_bytes = 1024\nfeatures = { hooks = false }\n"
         path = self.install_with_config(text)

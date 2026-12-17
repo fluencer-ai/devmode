@@ -12,7 +12,7 @@ drift. Each command is one small, idempotent edit of one project file:
 
 --no-session (install --no-session-hook) also takes devmode's own SessionStart
 entry out again, matched by its exact command; every other hook stays.
-  codex-config TEMPLATE PATH            merge the devmode keys into config.toml
+  codex-config TEMPLATE PATH [--may-adopt]  merge the devmode keys into config.toml
   beads-off PATH                        set conductor/beads.json enabled:false
   inside ROOT PATH                      exit 0 if PATH's real path is in ROOT
 
@@ -197,6 +197,14 @@ def inside(root, path):
 # `devmode-managed` line) and preserves everything else: user keys, user tables,
 # comments, ordering. Without that marker the file is user-authored: devmode may
 # add a key it is missing, never rewrite a value, and does not claim ownership.
+#
+# The marker line says "delete this line to own the file", so a missing marker
+# is never taken back on its own. The one exception is --may-adopt, which
+# update.sh passes only for a project with no ownership manifest
+# (.devmode/managed-files): an install that old may hold a devmode template
+# written before the marker existed. Every devmode that keeps the manifest
+# wrote the marker and recorded the file, so there a missing marker means the
+# user deleted it (or wrote the file), and the file stays theirs for good.
 
 MARKER = re.compile(r"^#\s*devmode-managed:\s*codex-config\s+v\d+")
 # Deliberately strict: a table header or key at column 0, so an indented line
@@ -303,11 +311,11 @@ def unsafe_shape(lines, data, tables):
     return None
 
 
-def codex_config(template_path, path):
+def codex_config(template_path, path, may_adopt=False):
     """Merge; print a one-line summary. A leading 'user-owned: ' means the file
     has no devmode marker, and 'refused: ' that the file was left untouched
     because the merge cannot edit it safely: in both cases the caller must not
-    record it as managed."""
+    record it as managed. may_adopt: see the note above MARKER."""
     with open(template_path, encoding="utf-8") as handle:
         template_text = handle.read()
     template = template_text.splitlines()
@@ -374,7 +382,7 @@ def codex_config(template_path, path):
     marker = next((line for line in template if MARKER.match(line)), None)
     if marker and owned:
         out = [marker if MARKER.match(line) else line for line in out]
-    elif marker and not kept and matched and set(present) <= set(wanted):
+    elif may_adopt and marker and not kept and matched and set(present) <= set(wanted):
         # Only template keys, some there and none diverged: an unmodified
         # older template, so adopt it. A key of the user's own (even next to
         # devmode keys an earlier update added) keeps the file theirs.
@@ -412,7 +420,8 @@ def main(argv):
         return 2
     command, args = argv[0], argv[1:]
     session = "--no-session" not in args
-    args = [a for a in args if a != "--no-session"]
+    may_adopt = "--may-adopt" in args
+    args = [a for a in args if a not in ("--no-session", "--may-adopt")]
     try:
         if command == "validate-json" and len(args) == 1:
             load_json(args[0])
@@ -425,7 +434,7 @@ def main(argv):
         elif command == "codex-hooks" and len(args) == 1:
             codex_hooks(args[0], session)
         elif command == "codex-config" and len(args) == 2:
-            codex_config(args[0], args[1])
+            codex_config(args[0], args[1], may_adopt)
         elif command == "beads-off" and len(args) == 1:
             beads_off(args[0])
         elif command == "inside" and len(args) == 2:

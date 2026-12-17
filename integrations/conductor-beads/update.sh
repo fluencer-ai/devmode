@@ -40,8 +40,11 @@ step() { printf "\n%s== %s ==%s\n" "$c_blue" "$*" "$c_off"; }
 # file uses a TOML shape that merge cannot edit safely (inline tables, dotted
 # keys), does not parse, or Python has no tomllib (before 3.11), it is left as it
 # is, the warning says what to add by hand, and it is not recorded as managed.
+# A recorded file whose devmode-managed line is gone was given to the user (the
+# line says so): it stays theirs and leaves the manifest. Only an install with
+# no manifest at all may have its marker-less template adopted (see wiring.py).
 merge_codex_config() {
-  local src="$1" dst="$2" summary
+  local src="$1" dst="$2" summary adopt=""
   write_allowed "$dst" || return 0
   if [ ! -e "$dst" ]; then
     mkdir -p "$(dirname "$dst")"
@@ -55,13 +58,19 @@ merge_codex_config() {
     ok ".codex/config.toml already current"
     return 0
   fi
-  if ! summary="$(python3 "$WIRING" codex-config "$src" "$dst")"; then
+  [ "$LEGACY_OWNERSHIP" -eq 1 ] && adopt="--may-adopt"
+  if ! summary="$(python3 "$WIRING" codex-config "$src" "$dst" $adopt)"; then
     err ".codex/config.toml merge FAILED: file left untouched"
     return 1
   fi
   case "$summary" in
     refused:*)    warn ".codex/config.toml left untouched: ${summary#refused: }" ;;
-    user-owned:*) warn ".codex/config.toml: ${summary#user-owned: } (no devmode marker)" ;;
+    user-owned:*)
+      if is_managed "${dst#"$P"/}"; then
+        unmark_managed "${dst#"$P"/}"
+        warn ".codex/config.toml is yours now (its devmode-managed line was deleted); devmode will only add keys it is missing"
+      fi
+      warn ".codex/config.toml: ${summary#user-owned: } (no devmode marker)" ;;
     *)            mark_managed "${dst#"$P"/}"; ok ".codex/config.toml: $summary" ;;
   esac
 }
@@ -220,6 +229,11 @@ is_managed() { grep -Fqx "$1" "$MANAGED_FILES" 2>/dev/null; }
 mark_managed() {
   local rel="$1"
   is_managed "$rel" || printf '%s\n' "$rel" >> "$MANAGED_FILES"
+}
+unmark_managed() {
+  local kept
+  kept="$(grep -Fvx "$1" "$MANAGED_FILES" || true)"
+  if [ -n "$kept" ]; then printf '%s\n' "$kept" > "$MANAGED_FILES"; else : > "$MANAGED_FILES"; fi
 }
 # A managed skill or file the user edited (or added files inside) is moved aside
 # by back_up (common.sh) before it is replaced; what already matches the source
