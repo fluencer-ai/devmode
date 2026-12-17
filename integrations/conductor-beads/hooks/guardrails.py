@@ -235,11 +235,26 @@ def _readings(cmd: str):
     return out
 
 
+_VAR = re.compile(r"\$\{?(\w+)\}?")
+_PATH_MAX = 4096
+
+
+def _expand(text: str, env: dict, fallback=None) -> str:
+    """`text` with each `$VAR`/`${VAR}` found in `env` (then in `fallback`) replaced. When the result would be
+    longer than any real path (PATH_MAX) `text` stays as written: `a=$a$a` repeated doubles the value, and
+    the guard must answer before the hook times out (a crash or MemoryError would fail open)."""
+    found = [(m, env.get(m.group(1), fallback.get(m.group(1)) if fallback is not None else None))
+             for m in _VAR.finditer(text)]
+    if sum(len(v) - len(m.group(0)) for m, v in found if v is not None) + len(text) > _PATH_MAX:
+        return text
+    return _VAR.sub(lambda m: env.get(m.group(1), fallback.get(m.group(1), m.group(0)) if fallback is not None
+                                      else m.group(0)), text)
+
+
 def _assignments(cmd: str) -> dict:
     env = {}
     for m in re.finditer(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)", cmd):
-        v = m.group(2).strip("'\"")
-        env[m.group(1)] = re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), x.group(0)), v)
+        env[m.group(1)] = _expand(m.group(2).strip("'\""), env)
     return env
 
 
@@ -340,7 +355,7 @@ def deletes_outside_temp(cmd: str) -> bool:
         if not operands:
             return True
         for a in operands:
-            p = re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), _os.environ.get(x.group(1), x.group(0))), a)
+            p = _expand(a, env, _os.environ)
             p = _os.path.expanduser(p)
             if "$" in p:
                 return True  # unknown variable: can't prove it is temp
@@ -521,7 +536,7 @@ def bash_writes(cmd: str):
         paths = [path]
         if "$" in path:
             env = _assignments(text) if env is None else env
-            paths.append(re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), x.group(0)), path))
+            paths.append(_expand(path, env))
         if cwd:
             paths += [_os.path.normpath(cwd + "/" + p) for p in paths if not p.startswith(("/", "~", "$"))]
         for p in paths:
@@ -545,7 +560,7 @@ def bash_writes(cmd: str):
             if target is not None:
                 if "$" in target:
                     env = _assignments(text) if env is None else env
-                    target = re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), x.group(0)), target)
+                    target = _expand(target, env)
                 if not target or "$" in target:
                     cwd = ""  # `cd -` or an unknown variable: the place is unknown
                 elif target.startswith(("/", "~")) or not cwd:

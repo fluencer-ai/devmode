@@ -295,6 +295,28 @@ class GuardrailTest(unittest.TestCase):
             else:
                 self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
 
+    def test_variables_that_double_are_judged_in_linear_time(self):
+        # `a=$a$a` doubles the value each time; past PATH_MAX the variable stays as written, so the command is
+        # still judged (R07 here) before the hook timeout, and a huge value can never fail the guard open.
+        double = "a=x; " + "a=$a$a; " * 40
+        for cmd, decision in ((double + "echo > $a; echo k > .env", "deny"), (double + "rm -rf $a", "ask"),
+                              (double + "cd $a && echo k > .env", "deny"), (double + "echo > $a$a$a$a", "allow")):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * 20)
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        result = bash(cmd)
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{cmd[-30:]!r} took over 1 s + 5x a plain command, three times")
+            self.assertEqual(result[0], decision, cmd[-30:])
+
     def test_shell_redirection_into_a_secret_gets_the_write_decision(self):
         env = "." + "env"
         for cmd in (f"echo A=1 > {env}", f"echo A=1 >> config/{env}.local", "printf k > keys/server.pem",
