@@ -264,6 +264,37 @@ class GuardrailTest(unittest.TestCase):
                     "cat <<EOF > notes.md\necho x > .claude/settings.json\nEOF", "ls >&2", "cp a.md .claude/agents/"):
             self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
 
+    def test_shell_writes_after_cd_or_through_a_variable_ask(self):
+        # A relative path is read from the last `cd` before it; `$f` set in the same command is resolved.
+        for cmd in ("cd .claude && echo {} > settings.json", "f=.claude/settings.json; echo x > $f",
+                    'f=.claude/settings.json; echo x > "${f}"', "cd .claude && jq . settings.json > t && mv t settings.json",
+                    "d=.claude; cd $d && cp /tmp/s.json settings.json", "pushd .codex && echo x > hooks.json",
+                    "cd ~/.claude; echo x | tee settings.local.json", "cd /tmp && cd ~/.ssh && echo k >> authorized_keys",
+                    "h=.claude/hooks; cp evil.py $h/guardrails.py", "cd .claude && rm -f settings.json"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for cmd in ("cd src && echo x > settings.json", "cd .claude && echo x > agents/a.md",
+                    "cd .claude && cd .. && echo x > settings.json", "f=out.txt; echo x > $f",
+                    "cd .claude && cat settings.json", "cd .claude && git status > /tmp/s.txt"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    def test_long_run_of_cd_and_writes_is_judged_in_linear_time(self):
+        size = 50000
+        for unit in ("cd a; echo > x; ", "f=x; echo > $f; ", "pushd a/b && tee c; "):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * (size // 18))
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        bash(unit * (size // len(unit)))
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
+
     def test_shell_redirection_into_a_secret_gets_the_write_decision(self):
         env = "." + "env"
         for cmd in (f"echo A=1 > {env}", f"echo A=1 >> config/{env}.local", "printf k > keys/server.pem",

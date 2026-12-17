@@ -355,17 +355,22 @@ def deletes_outside_temp(cmd: str) -> bool:
 _GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
 
 
+def _reading_segments(text: str):
+    """Words of each simple command in one reading, as written (prefix words kept)."""
+    cur = []
+    for t in _words(text) + [";"]:
+        if t and set(t) <= _SEP:
+            if cur:
+                yield cur
+            cur = []
+        else:
+            cur.append(t)
+
+
 def _segments(cmd: str):
     """Words of each simple command as written (prefix words kept), in the command and in its ANSI-C reading."""
     for text in _readings(cmd):
-        cur = []
-        for t in _words(text) + [";"]:
-            if t and set(t) <= _SEP:
-                if cur:
-                    yield cur
-                cur = []
-            else:
-                cur.append(t)
+        yield from _reading_segments(text)
 
 
 def _name(tok: str) -> str:
@@ -450,53 +455,105 @@ def _is_redirect(tok: str) -> bool:
     return bool(tok) and set(tok) <= set(">&|") and ">" in tok  # >, >>, >|, &>, &>>, >&
 
 
+def _segment_writes(w):
+    """(kind, path) for each file one simple command writes, as written."""
+    out = []
+    for i, t in enumerate(w[:-1]):
+        if _is_redirect(t) and not (t.endswith("&") and re.fullmatch(r"\d+|-", w[i + 1])):
+            out.append(("redirect", w[i + 1]))
+    j = 0
+    while j < len(w) and (re.match(r"^\w+=", w[j]) or w[j] in _PREFIX):
+        j += 1
+    if j >= len(w):
+        return out
+    exe, args = _name(w[j]), w[j + 1:]
+    cut = next((i for i, a in enumerate(args) if a and set(a) <= set("<>&|")), len(args))
+    args = args[:cut - 1] if cut < len(args) and cut and args[cut - 1].isdigit() else args[:cut]
+    ops = [a for a in args if not a.startswith("-")]
+    if exe == "tee":
+        out += [("redirect", a) for a in ops]
+    elif exe == "sed" and any(a.startswith("--in-place") or re.match(r"-[A-Za-z]*i", a) for a in args):
+        out += [("file", a) for a in ops]
+    elif exe in ("cp", "mv", "ln", "install", "rsync"):
+        tdir = next((a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")), None)
+        if "-t" in args and args.index("-t") + 1 < len(args):
+            tdir = args[args.index("-t") + 1]
+            ops = [a for a in ops if a != tdir]
+        dest, srcs = (tdir, ops) if tdir else (ops[-1], ops[:-1]) if len(ops) > 1 else (None, [])
+        if dest is None:
+            return out
+        out.append(("file", dest))
+        out += [("file", dest.rstrip("/") + "/" + _os.path.basename(src.rstrip("/"))) for src in srcs]
+        if exe == "mv":
+            out += [("remove", src) for src in srcs]
+    elif exe in ("rm", "unlink", "shred"):
+        out += [("remove", a) for a in ops]
+    elif exe == "truncate":
+        out += [("file", a) for a in ops]
+    elif exe == "dd":
+        out += [("file", a[3:]) for a in args if a.startswith("of=")]
+    return out
+
+
+def _cd_target(w):
+    """Where `cd X` / `pushd X` goes: X, "~" for a bare `cd`, "" for `cd -`; None when `w` is not a cd."""
+    j = 0
+    while j < len(w) and (re.match(r"^\w+=", w[j]) or w[j] in _PREFIX):
+        j += 1
+    if j >= len(w) or _name(w[j]) not in ("cd", "pushd"):
+        return None
+    ops = [a for a in w[j + 1:] if not a.startswith("-") or a == "-"]
+    return "~" if not ops else "" if ops[0] == "-" else ops[0]
+
+
 def bash_writes(cmd: str):
     """(kind, path) for each file a shell command writes: "redirect" for `>`, `>>`, `&>` and `tee`; "file" for
     `cp`/`mv`/`ln`/`install`/`rsync` destinations, `sed -i`, `dd of=` and `truncate`; "remove" for `rm`,
-    `unlink` and what `mv` takes away. A path that is only read is not listed."""
+    `unlink` and what `mv` takes away. A path that is only read is not listed. Next to each path as written,
+    the same path with `$VAR`/`${VAR}` set in this command resolved, and a relative one read from the last
+    `cd X` (or `pushd X`) before it, so `cd .claude && echo > settings.json` names `.claude/settings.json`."""
     text = _drop_heredoc_bodies(cmd)
-    out = []
+    out, seen = [], set()
+    env = None
+
+    def add(kind, path, cwd=""):
+        nonlocal env
+        paths = [path]
+        if "$" in path:
+            env = _assignments(text) if env is None else env
+            paths.append(re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), x.group(0)), path))
+        if cwd:
+            paths += [_os.path.normpath(cwd + "/" + p) for p in paths if not p.startswith(("/", "~", "$"))]
+        for p in paths:
+            if (kind, p) not in seen:
+                seen.add((kind, p))
+                out.append((kind, p))
+
     try:
         lx = _shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")  # the lexer _words uses
         lx.whitespace, lx.whitespace_split = " \t\r", True
         list(lx)
     except ValueError:  # the word reader falls back to a rough split; read `x>.env` from the raw text too
-        out += [("redirect", m.group(1)) for m in re.finditer(r">\|?[ \t]*['\"]?([^\s;&|()<>'\"`]+)", text)]
-    for w in _segments(text):
-        for i, t in enumerate(w[:-1]):
-            if _is_redirect(t) and not (t.endswith("&") and re.fullmatch(r"\d+|-", w[i + 1])):
-                out.append(("redirect", w[i + 1]))
-        j = 0
-        while j < len(w) and (re.match(r"^\w+=", w[j]) or w[j] in _PREFIX):
-            j += 1
-        if j >= len(w):
-            continue
-        exe, args = _name(w[j]), w[j + 1:]
-        cut = next((i for i, a in enumerate(args) if a and set(a) <= set("<>&|")), len(args))
-        args = args[:cut - 1] if cut < len(args) and cut and args[cut - 1].isdigit() else args[:cut]
-        ops = [a for a in args if not a.startswith("-")]
-        if exe == "tee":
-            out += [("redirect", a) for a in ops]
-        elif exe == "sed" and any(a.startswith("--in-place") or re.match(r"-[A-Za-z]*i", a) for a in args):
-            out += [("file", a) for a in ops]
-        elif exe in ("cp", "mv", "ln", "install", "rsync"):
-            tdir = next((a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")), None)
-            if "-t" in args and args.index("-t") + 1 < len(args):
-                tdir = args[args.index("-t") + 1]
-                ops = [a for a in ops if a != tdir]
-            dest, srcs = (tdir, ops) if tdir else (ops[-1], ops[:-1]) if len(ops) > 1 else (None, [])
-            if dest is None:
-                continue
-            out.append(("file", dest))
-            out += [("file", dest.rstrip("/") + "/" + _os.path.basename(src.rstrip("/"))) for src in srcs]
-            if exe == "mv":
-                out += [("remove", src) for src in srcs]
-        elif exe in ("rm", "unlink", "shred"):
-            out += [("remove", a) for a in ops]
-        elif exe == "truncate":
-            out += [("file", a) for a in ops]
-        elif exe == "dd":
-            out += [("file", a[3:]) for a in args if a.startswith("of=")]
+        for m in re.finditer(r">\|?[ \t]*['\"]?([^\s;&|()<>'\"`]+)", text):
+            add("redirect", m.group(1))
+    for reading in _readings(text):
+        cwd = ""
+        for w in _reading_segments(reading):
+            for kind, path in _segment_writes(w):
+                add(kind, path, cwd)
+            target = _cd_target(w)
+            if target is not None:
+                if "$" in target:
+                    env = _assignments(text) if env is None else env
+                    target = re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), x.group(0)), target)
+                if not target or "$" in target:
+                    cwd = ""  # `cd -` or an unknown variable: the place is unknown
+                elif target.startswith(("/", "~")) or not cwd:
+                    cwd = target
+                else:
+                    cwd = _os.path.normpath(cwd + "/" + target)
+                if len(cwd) > 4096:
+                    cwd = ""  # longer than any real path (PATH_MAX); keeps each join cheap
     return out
 
 
