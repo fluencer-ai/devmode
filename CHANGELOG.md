@@ -6,21 +6,28 @@ Not yet tagged. Newest first.
 
 ### Guard policy (2026-12-16)
 
-- **Guardrail spellings (S3):** `sudo` is refused by its basename
-  (`/usr/bin/sudo`, `"sudo"`, behind `env`); a force push is refused in any
-  spelling (`-uf`, `-fu`, `--force-with-lease`, `+refspec`, extra spaces or
-  tabs, `git -C dir push`). The Codex fallback reads the same spellings.
+- **Guardrail spellings (S3):** `sudo` is refused by its basename where it
+  runs (`/usr/bin/sudo`, `"sudo"`, behind `env`, after a wrapper such as
+  `nice -n 5`); named as an operand (`file /usr/bin/sudo`) it is allowed. A
+  force push is refused in any spelling (`-uf`, `-fu`, `--force-with-lease`,
+  `+refspec`, extra spaces or tabs, `git -C dir push`). The Codex fallback
+  reads the same spellings and judges only the `git push` command, so
+  `git push && tar -xzf a.tgz` is not a force push.
 - **Deny before ask:** a root delete is denied even when an earlier part of
   the same command only asks (`git reset --hard; rm -rf /` was ask).
 - **The guard's own wiring (S9):** a Write or Edit, or a shell write (`>`,
   `>>`, `tee`, `sed -i`, `cp`, `mv`, `ln`, `rm`, `dd of=`), to
   `.claude/settings*.json`, `.claude/hooks/`, `.codex/hooks/`,
-  `.codex/config.toml`, `.codex/hooks.json` or a gate script now asks (R08).
+  `.codex/config.toml`, `.codex/hooks.json` or a gate script now asks (R08),
+  also after a `cd` or through a `$VAR` set in the same command.
   A redirection or `tee` into a secret path is denied, as a Write is; other
-  shell writes onto a secret or into `~/.ssh` ask.
-- **Codex approvals (S7):** `DEVMODE-GUARDRAIL-OK` approves an ask only in the
-  user's own message, once, for the last denied action; written into a command
-  by the agent it approves nothing.
+  shell writes onto a secret or into `~/.ssh` ask. Writes from inside an
+  interpreter (`python -c`, `perl -i`) are not read.
+- **Codex approvals (S7):** the deny shows a short action id, and only
+  `DEVMODE-GUARDRAIL-OK <id>` in the user's own message approves: that one
+  action, once. The last 8 denied actions stay approvable; a bare token, or
+  the token in a command, approves nothing. Touching the approval state
+  folder asks too (same user: a seat belt, not a hard boundary).
 - **Guardrail parsing:** the `< file` secret scan is linear on long runs of
   `<`; `$'\cX'` is read as bash and as zsh read it, and a NUL ends the word.
 
