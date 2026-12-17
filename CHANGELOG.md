@@ -4,6 +4,24 @@
 
 Not yet tagged. Newest first.
 
+### Guard policy (2026-12-16)
+
+- **Guardrail spellings (S3):** `sudo` is refused by its basename
+  (`/usr/bin/sudo`, `"sudo"`, behind `env`); a force push is refused in any
+  spelling (`-uf`, `-fu`, `--force-with-lease`, `+refspec`, extra spaces or
+  tabs, `git -C dir push`). The Codex fallback reads the same spellings.
+- **The guard's own wiring (S9):** a Write or Edit, or a shell write (`>`,
+  `>>`, `tee`, `sed -i`, `cp`, `mv`, `ln`, `rm`, `dd of=`), to
+  `.claude/settings*.json`, `.claude/hooks/`, `.codex/hooks/`,
+  `.codex/config.toml`, `.codex/hooks.json` or a gate script now asks (R08).
+  A redirection or `tee` into a secret path is denied, as a Write is; other
+  shell writes onto a secret or into `~/.ssh` ask.
+- **Codex approvals (S7):** `DEVMODE-GUARDRAIL-OK` approves an ask only in the
+  user's own message, once, for the last denied action; written into a command
+  by the agent it approves nothing.
+- **Guardrail parsing:** the `< file` secret scan is linear on long runs of
+  `<`; `$'\cX'` is read as bash and as zsh read it, and a NUL ends the word.
+
 ### Audit fixes (2026-12-16)
 
 - **Verify gate:** `VERIFY-OK` covers only the risky action before it, and only
