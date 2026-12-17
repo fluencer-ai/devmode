@@ -393,27 +393,43 @@ def _name(tok: str) -> str:
 
 
 # Prefix words that run their arguments as a command; `command -v` and `builtin -v` only look it up.
-_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate", "timeout"}
+_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate", "timeout",
+             "stdbuf", "setsid", "ionice", "chrt", "flock", "unbuffer", "doas", "pkexec", "taskset", "numactl",
+             "chroot", "runuser", "unshare", "nsenter", "firejail", "systemd-run", "strace", "ltrace", "valgrind",
+             "torsocks", "proxychains", "proxychains4", "arch", "sandbox-exec", "watch", "parallel"}
+# `find` runs the word after these as a command.
+_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
+
+
+def _runs_sudo_from(w, start: int) -> bool:
+    """True when the command that starts at w[start] runs sudo: as its program, behind a prefix, or anywhere
+    after a wrapper. `command -v` and `builtin -v` only look it up."""
+    wrapped = False
+    for i in range(start, len(w)):
+        t = w[i]
+        if _name(t) == "sudo":
+            return True
+        if wrapped:
+            continue
+        if _name(t) in ("command", "builtin") and w[i + 1:i + 2] in (["-v"], ["-V"]):
+            return False
+        wrapped = _name(t) in _WRAPPERS
+        if not (wrapped or re.match(r"^\w+=", t) or t in _PREFIX):
+            return False
+    return False
 
 
 def runs_sudo(cmd: str) -> bool:
     """True when a simple command runs sudo, by any path: as its program, behind a prefix (`env A=1 sudo`),
-    anywhere after a wrapper that runs its arguments (`nice -n 5 /usr/bin/sudo`), or after a backtick.
-    Named as an operand of another program (`file /usr/bin/sudo`) it does not run."""
+    anywhere after a wrapper that runs its arguments (`nice -n 5 /usr/bin/sudo`, `flock /tmp/l sudo`), as
+    the command after `find -exec`, or after a backtick. Named as an operand (`file /usr/bin/sudo`) it does
+    not run."""
     for w in _segments(cmd):
         if any(_name(part) == "sudo" for t in w for part in t.split("`")[1:]):
             return True
-        wrapped = False
-        for i, t in enumerate(w):
-            if _name(t) == "sudo":
-                return True
-            if wrapped:
-                continue
-            if _name(t) in ("command", "builtin") and w[i + 1:i + 2] in (["-v"], ["-V"]):
-                break
-            wrapped = _name(t) in _WRAPPERS
-            if not (wrapped or re.match(r"^\w+=", t) or t in _PREFIX):
-                break
+        starts = [0] + [i + 1 for i, t in enumerate(w) if t in _EXEC_FLAGS]
+        if any(_runs_sudo_from(w, start) for start in starts):
+            return True
     return False
 
 

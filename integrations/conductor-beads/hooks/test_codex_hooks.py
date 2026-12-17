@@ -306,6 +306,16 @@ class CodexHooksTest(HookCase):
         for cmd in ("/usr/bin/sudo rm x", "nice -n 5 /usr/bin/sudo ls", '"sudo" ls', "echo `/usr/bin/sudo ls`"):
             with self.subTest(cmd=cmd):
                 self.assert_denied(self.run_lone_hook(cmd))
+        fallback = load_adapter()._fallback_evaluate
+        for cmd in ("find . -exec /usr/bin/sudo rm {} \\;", "find . -execdir /usr/bin/sudo rm {} +",
+                    "stdbuf -oL /usr/bin/sudo ls", "setsid /usr/bin/sudo id", "ionice -c3 /usr/bin/sudo id",
+                    "flock /tmp/l /usr/bin/sudo id", "chrt -f 1 /usr/bin/sudo id", "unbuffer /usr/bin/sudo id",
+                    "doas /usr/bin/sudo id", "pkexec /usr/bin/sudo id", "taskset -c 0 /usr/bin/sudo id"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(fallback("Bash", {"command": cmd})[0], "deny")
+        for cmd in ("file /usr/bin/sudo", "find /usr/bin -name sudo", "find . -exec file /usr/bin/sudo ;"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(fallback("Bash", {"command": cmd})[0], "allow")
 
     def test_fallback_still_allows_plain_commands(self):
         for cmd in ("ls -la", "rm build.log", "rm -r build", "git status"):

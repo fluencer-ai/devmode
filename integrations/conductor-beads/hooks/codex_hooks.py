@@ -325,27 +325,40 @@ def _fallback_text(cmd: str) -> str:
 
 # Words that run what follows them as a command (a shell runs its `-c` string, which _fallback_text opened).
 _FALLBACK_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate",
-                      "timeout", "sh", "bash", "zsh", "dash", "ksh", "eval", "su", "ssh", "watch"}
+                      "timeout", "sh", "bash", "zsh", "dash", "ksh", "eval", "su", "ssh", "watch", "stdbuf",
+                      "setsid", "ionice", "chrt", "flock", "unbuffer", "doas", "pkexec", "taskset", "numactl",
+                      "chroot", "runuser", "unshare", "nsenter", "firejail", "systemd-run", "strace", "ltrace",
+                      "valgrind", "torsocks", "proxychains", "proxychains4", "arch", "sandbox-exec", "parallel"}
 _FALLBACK_PREFIX = {"then", "do", "else", "if", "while", "until", "!", "{"}
+_FALLBACK_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}  # `find` runs the word after these
+
+
+def _fallback_runs_sudo_from(words: list[str], start: int) -> bool:
+    wrapped = False
+    for i in range(start, len(words)):
+        word = words[i]
+        name = os.path.basename(word)
+        if name == "sudo":
+            return True
+        if wrapped:
+            continue
+        if name in ("command", "builtin") and words[i + 1:i + 2] in (["-v"], ["-V"]):
+            return False
+        wrapped = name in _FALLBACK_WRAPPERS
+        if not (wrapped or re.match(r"^\w+=", word) or word in _FALLBACK_PREFIX):
+            return False
+    return False
 
 
 def _fallback_runs_sudo(cmd: str) -> bool:
-    """R01 for the fallback: sudo by any path in command position, or anywhere after a word that runs its
-    arguments (`nice -n 5 /usr/bin/sudo`). Named as an operand (`file /usr/bin/sudo`) it does not run."""
+    """R01 for the fallback: sudo by any path in command position, anywhere after a word that runs its
+    arguments (`nice -n 5 /usr/bin/sudo`), or as the command after `find -exec`. Named as an operand
+    (`file /usr/bin/sudo`) it does not run."""
     for seg in re.split(r"[;&|\n()`]+", _fallback_text(cmd)):
-        wrapped = False
         words = seg.split()
-        for i, word in enumerate(words):
-            name = os.path.basename(word)
-            if name == "sudo":
-                return True
-            if wrapped:
-                continue
-            if name in ("command", "builtin") and words[i + 1:i + 2] in (["-v"], ["-V"]):
-                break
-            wrapped = name in _FALLBACK_WRAPPERS
-            if not (wrapped or re.match(r"^\w+=", word) or word in _FALLBACK_PREFIX):
-                break
+        starts = [0] + [i + 1 for i, word in enumerate(words) if word in _FALLBACK_EXEC_FLAGS]
+        if any(_fallback_runs_sudo_from(words, start) for start in starts):
+            return True
     return False
 
 

@@ -222,6 +222,17 @@ class GuardrailTest(unittest.TestCase):
                     "echo $(/usr/bin/sudo ls)", "(sudo ls)", "echo `sudo ls`", "env -i /usr/bin/sudo ls"):
             self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
 
+    def test_sudo_by_path_behind_any_runner_is_refused(self):
+        # A program that runs the rest of its line as a command, and the command after `find -exec`.
+        for cmd in ("find . -exec /usr/bin/sudo rm {} \\;", "find . -execdir /usr/bin/sudo rm {} +",
+                    "find . -ok /usr/bin/sudo rm {} ;", "stdbuf -oL /usr/bin/sudo ls", "setsid /usr/bin/sudo id",
+                    "ionice -c3 /usr/bin/sudo id", "flock /tmp/l /usr/bin/sudo id", "chrt -f 1 /usr/bin/sudo id",
+                    "unbuffer /usr/bin/sudo id", "doas /usr/bin/sudo id", "pkexec /usr/bin/sudo id",
+                    "taskset -c 0 /usr/bin/sudo id"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+        for cmd in ("file /usr/bin/sudo", "find /usr/bin -name sudo", "find . -exec file /usr/bin/sudo ;"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
     def test_force_push_is_refused_in_any_flag_spelling(self):
         for cmd in ("git push -uf origin main", "git push -fu origin main", "git push -vf", "git push --force-with-lease",
                     "git push --force-with-lease=main:abc origin main", "git push --force-if-includes origin main",
