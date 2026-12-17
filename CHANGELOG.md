@@ -7,19 +7,21 @@ Not yet tagged. Newest first.
 ### Guard policy (2026-12-16)
 
 - **Guardrail spellings (S3):** `sudo` is refused by its basename where it
-  runs (`/usr/bin/sudo`, `"sudo"`, behind `env`, after a wrapper such as
-  `nice -n 5`); named as an operand (`file /usr/bin/sudo`) it is allowed. A
+  runs (`/usr/bin/sudo`, `"sudo"`, behind `env`, after a runner such as
+  `nice -n 5`, `stdbuf` or `flock`, after `find -exec`); named as an operand (`file /usr/bin/sudo`) it is allowed. A
   force push is refused in any spelling (`-uf`, `-fu`, `--force-with-lease`,
   `+refspec`, extra spaces or tabs, `git -C dir push`). The Codex fallback
   reads the same spellings and judges only the `git push` command, so
-  `git push && tar -xzf a.tgz` is not a force push.
+  `git push && tar -xzf a.tgz` is not a force push; inside a quoted
+  `bash -c "git push -f; ..."` it still is.
 - **Deny before ask:** a root delete is denied even when an earlier part of
   the same command only asks (`git reset --hard; rm -rf /` was ask).
 - **The guard's own wiring (S9):** a Write or Edit, or a shell write (`>`,
   `>>`, `tee`, `sed -i`, `cp`, `mv`, `ln`, `rm`, `dd of=`), to
   `.claude/settings*.json`, `.claude/hooks/`, `.codex/hooks/`,
   `.codex/config.toml`, `.codex/hooks.json` or a gate script now asks (R08),
-  also after a `cd` or through a `$VAR` set in the same command.
+  also after a `cd` or through a `$VAR` set in the same command. An unknown
+  `cd "$X/.claude"` keeps its visible suffix.
   A redirection or `tee` into a secret path is denied, as a Write is; other
   shell writes onto a secret or into `~/.ssh` ask. Writes from inside an
   interpreter (`python -c`, `perl -i`) are not read.
@@ -30,6 +32,8 @@ Not yet tagged. Newest first.
   folder asks too (same user: a seat belt, not a hard boundary).
 - **Guardrail parsing:** the `< file` secret scan is linear on long runs of
   `<`; `$'\cX'` is read as bash and as zsh read it, and a NUL ends the word.
+  A `$VAR` value past PATH_MAX stays as written, so `a=$a$a` repeated
+  cannot stall the hook past its timeout.
 
 ### Audit fixes (2026-12-16)
 
