@@ -145,11 +145,26 @@ class GoalBriefCliTest(unittest.TestCase):
                 self.assertIn("invalid choice", proc.stderr)
                 self.assertClean(proc)
 
-    def test_empty_spec_scaffolds_a_generic_brief_without_crashing(self):
-        # No title or sections: the brief falls back to "the objective".
-        proc = self.run_cli("scaffold", self.write("empty.md", ""))
-        self.assertClean(proc)
-        self.assertIn("/goal GOAL: the objective", proc.stdout)
+    def test_empty_spec_is_refused(self):
+        # An empty or whitespace-only spec has nothing to point at: refuse it
+        # (exit 2, one line on stderr, nothing on stdout) instead of emitting a
+        # generic brief that reads as a vague wish.
+        for name, text in (("empty.md", ""), ("blank.md", "  \n\t\n\n")):
+            with self.subTest(spec=name):
+                path = self.write(name, text)
+                proc = self.run_cli("scaffold", path)
+                self.assertEqual(2, proc.returncode, proc.stdout)
+                self.assertEqual("", proc.stdout)
+                self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+                self.assertIn(f"spec file is empty: {path}", proc.stderr)
+                self.assertClean(proc)
+
+    def test_empty_spec_is_refused_even_with_a_plan(self):
+        plan = self.write("plan.md", "1. a step\n")
+        proc = self.run_cli("scaffold", self.write("empty.md", "\n"), "--plan", plan)
+        self.assertEqual(2, proc.returncode, proc.stdout)
+        self.assertEqual("", proc.stdout)
+        self.assertIn("spec file is empty", proc.stderr)
 
     # scaffold --------------------------------------------------------------
 

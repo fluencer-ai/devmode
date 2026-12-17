@@ -16,7 +16,8 @@ Usage:
 
 `check` exits 1 if over budget (a real feedback-loop gate). `scaffold` falls back
 to a compact pointer when extracted detail does not fit; it exits 1 if even that
-pointer exceeds the budget.
+pointer exceeds the budget. A missing, unreadable or empty (whitespace-only) file
+exits 2 and writes nothing.
 """
 from __future__ import annotations
 
@@ -162,6 +163,9 @@ def main() -> int:
         return 2
     spec = read_file(args.file, "spec file")
     if spec is None:
+        return 2
+    if not spec.strip():
+        print(f"spec file is empty: {args.file}", file=sys.stderr)
         return 2
     plan = ""
     if args.plan:
