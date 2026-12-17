@@ -217,6 +217,51 @@ class GuardrailTest(unittest.TestCase):
                     "git push origin main && tar -xzf a.tgz", "git pull -f"):
             self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
 
+    # S9: the guard's own wiring asks (the user edits it on purpose); a shell write is judged like a Write
+    def test_writes_to_the_guards_wiring_ask(self):
+        for path in (".claude/settings.json", ".claude/settings.local.json", "/Users/me/.claude/settings.json",
+                     ".claude/hooks/guardrails.py", ".claude/hooks/notify.sh", ".codex/hooks/codex_hooks.py",
+                     ".codex/config.toml", ".codex/hooks.json", "integrations/conductor-beads/hooks/guardrails.py",
+                     "x/verify_gate.py", "devmode_phase_gate.py", "./a/../.claude/settings.json"):
+            for tool in ("Write", "Edit", "MultiEdit"):
+                self.assertEqual(evaluate(tool, {"file_path": path})[0], "ask", (tool, path))
+        for path in (".claude/agents/x.md", ".claude/commands/devmode.md", "docs/settings.json",
+                     "src/hooks/useThing.ts", "test_guardrails.py", ".claude/settings.json.example"):
+            self.assertEqual(write(path)[0], "allow", path)
+
+    def test_shell_writes_to_the_guards_wiring_ask(self):
+        for cmd in ("echo {} > .claude/settings.json", "cat x >> .claude/settings.local.json",
+                    "printf x >.claude/hooks/guardrails.py", "echo x>.claude/settings.json",
+                    'echo x > ".claude/settings.json"', "echo x &> .claude/settings.json", "echo x >| .codex/hooks.json",
+                    "echo x | tee .codex/config.toml", "echo x | tee -a ~/.claude/settings.json",
+                    "sed -i '' 's/a/b/' .claude/settings.json", "sed -i.bak s/a/b/ .codex/hooks/codex_hooks.py",
+                    "sed --in-place s/a/b/ x/verify_gate.py", "cp /tmp/s.json .claude/settings.json",
+                    "mv x.py .claude/hooks/guardrails.py", "cp evil.py .claude/hooks/", "cp settings.json .claude/",
+                    "cp -t .claude/hooks evil.py", "ln -sf /tmp/x .claude/hooks/verify_gate.py",
+                    "rm .claude/hooks/guardrails.py", "mv .claude/settings.json /tmp/old.json",
+                    "dd if=/tmp/x of=.codex/config.toml", "cat > ~/.claude/settings.json <<EOF\n{}\nEOF",
+                    "ls; echo x > .claude/settings.json", 'bash -c "echo x > .claude/settings.json"',
+                    "echo x 2>&1 > .codex/hooks.json"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for cmd in ("cat .claude/settings.json", "grep hooks .claude/settings.json", "echo x > out.txt",
+                    "ls 2>&1 > log.txt", "cp .claude/settings.json /tmp/backup.json", "sed -n 1p .claude/settings.json",
+                    'git commit -m "write > .claude/settings.json"', "python3 x.py > report.json",
+                    "cat <<EOF > notes.md\necho x > .claude/settings.json\nEOF", "ls >&2", "cp a.md .claude/agents/"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    def test_shell_redirection_into_a_secret_gets_the_write_decision(self):
+        env = "." + "env"
+        for cmd in (f"echo A=1 > {env}", f"echo A=1 >> config/{env}.local", "printf k > keys/server.pem",
+                    f"echo x | tee -a {env}", f"cat <<EOF > {env}\nA=1\nEOF", f"echo x &>{env}", f'echo x > "{env}"',
+                    f"echo x>{env}", f'bash -c "echo A=1 >> {env}"', f"echo $'A=1' > $'{env}'"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+            self.assertEqual(bash(cmd)[0], write(env)[0])
+        for cmd in (f"mv /tmp/x {env}", f"cp {env}.example {env}", "echo k >> ~/.ssh/authorized_keys",
+                    "ssh-keyscan host >> ~/.ssh/known_hosts", f"sed -i s/a/b/ {env}"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for cmd in (f"echo A=1 > {env}.example", f"cat {env}.example > /tmp/x"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
         self.assertEqual(bash("git status")[0], "allow")

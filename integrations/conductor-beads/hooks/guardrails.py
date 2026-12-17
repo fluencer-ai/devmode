@@ -383,6 +383,95 @@ def force_pushes(cmd: str) -> bool:
     return False
 
 
+# --- S9: the guard's own wiring, and files a shell command writes.
+_WIRING_FILES = {"guardrails.py", "verify_gate.py", "devmode_phase_gate.py", "codex_hooks.py"}
+_WIRING_ENDS = ("/.claude/settings.json", "/.claude/settings.local.json", "/.codex/config.toml", "/.codex/hooks.json")
+
+
+def _norm(arg: str) -> str:
+    """`arg` as an absolute-looking lower-case path: `a/../.claude/x` is `/.claude/x`."""
+    return _os.path.normpath("/" + arg.strip("'\"").replace("\\", "/").lower())
+
+
+def wiring_path(arg: str) -> bool:
+    """The guard's own wiring: host settings that list the hooks, the hook folders, and the gate scripts.
+    Editing them is legitimate, so it asks rather than denies; a silent edit could switch the guard off."""
+    if not arg.strip("'\""):
+        return False
+    p = _norm(arg)
+    return p.endswith(_WIRING_ENDS) or "/.claude/hooks/" in p + "/" or "/.codex/hooks/" in p + "/" \
+        or p.rsplit("/", 1)[-1] in _WIRING_FILES
+
+
+def _drop_heredoc_bodies(text: str) -> str:
+    """`text` without heredoc bodies and their `<<WORD`, keeping the rest of each opening line
+    (`cat <<EOF > out` still writes `out`)."""
+    out, last = [], 0
+    for start, end in _heredocs(text):
+        nl = text.find("\n", start)
+        out += [text[last:start], _HEREDOC_OPEN.sub(" ", text[start:nl + 1], count=1)]
+        last = end
+    return "".join(out) + text[last:]
+
+
+def _is_redirect(tok: str) -> bool:
+    return bool(tok) and set(tok) <= set(">&|") and ">" in tok  # >, >>, >|, &>, &>>, >&
+
+
+def bash_writes(cmd: str):
+    """(kind, path) for each file a shell command writes: "redirect" for `>`, `>>`, `&>` and `tee`; "file" for
+    `cp`/`mv`/`ln`/`install`/`rsync` destinations, `sed -i`, `dd of=` and `truncate`; "remove" for `rm`,
+    `unlink` and what `mv` takes away. A path that is only read is not listed."""
+    text = _drop_heredoc_bodies(cmd)
+    out = []
+    try:
+        lx = _shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")  # the lexer _words uses
+        lx.whitespace, lx.whitespace_split = " \t\r", True
+        list(lx)
+    except ValueError:  # the word reader falls back to a rough split; read `x>.env` from the raw text too
+        out += [("redirect", m.group(1)) for m in re.finditer(r">\|?[ \t]*['\"]?([^\s;&|()<>'\"`]+)", text)]
+    for w in _segments(text):
+        for i, t in enumerate(w[:-1]):
+            if _is_redirect(t) and not (t.endswith("&") and re.fullmatch(r"\d+|-", w[i + 1])):
+                out.append(("redirect", w[i + 1]))
+        j = 0
+        while j < len(w) and (re.match(r"^\w+=", w[j]) or w[j] in _PREFIX):
+            j += 1
+        if j >= len(w):
+            continue
+        exe, args = _name(w[j]), w[j + 1:]
+        cut = next((i for i, a in enumerate(args) if a and set(a) <= set("<>&|")), len(args))
+        args = args[:cut - 1] if cut < len(args) and cut and args[cut - 1].isdigit() else args[:cut]
+        ops = [a for a in args if not a.startswith("-")]
+        if exe == "tee":
+            out += [("redirect", a) for a in ops]
+        elif exe == "sed" and any(a.startswith("--in-place") or re.match(r"-[A-Za-z]*i", a) for a in args):
+            out += [("file", a) for a in ops]
+        elif exe in ("cp", "mv", "ln", "install", "rsync"):
+            tdir = next((a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")), None)
+            if "-t" in args and args.index("-t") + 1 < len(args):
+                tdir = args[args.index("-t") + 1]
+                ops = [a for a in ops if a != tdir]
+            dest, srcs = (tdir, ops) if tdir else (ops[-1], ops[:-1]) if len(ops) > 1 else (None, [])
+            if dest is None:
+                continue
+            out.append(("file", dest))
+            out += [("file", dest.rstrip("/") + "/" + _os.path.basename(src.rstrip("/"))) for src in srcs]
+            if exe == "mv":
+                out += [("remove", src) for src in srcs]
+        elif exe in ("rm", "unlink", "shred"):
+            out += [("remove", a) for a in ops]
+        elif exe == "truncate":
+            out += [("file", a) for a in ops]
+        elif exe == "dd":
+            out += [("file", a[3:]) for a in args if a.startswith("of=")]
+    return out
+
+
+def _unwires(kind: str, path: str) -> bool:
+    return wiring_path(path) or (kind == "remove" and _norm(path).rsplit("/", 1)[-1] in (".claude", ".codex"))
+
+
 def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
     """Pure core: return (decision, reason). decision in {allow, ask, deny}. First match wins."""
     if tool_name == "Bash":
@@ -394,6 +483,10 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
             return "deny", "R02: refuse force-push (rewrites shared history)"
         if "--no-verify" in low or "--no-gpg-sign" in low:
             return "deny", "R03: refuse --no-verify / hook bypass"
+        writes = bash_writes(cmd)
+        for kind, path in writes:
+            if kind == "redirect" and secret_path(path):
+                return "deny", f"R07: refuse write to protected/secret path ({path.lower()})"
         if re.search(r"git\s+reset\s+--hard", low) or re.search(r"git\s+clean\s+-\w*f", low) \
            or re.search(r"git\s+(checkout|restore)\s+--?\s*\.", low):
             return "ask", "R04: destructive git op; confirm before running"
@@ -405,11 +498,17 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
         alt = _ansi_c(cmd)
         if reads_secret(cmd) or (alt != cmd and reads_secret(alt)):
             return "ask", "R06: reading a possible secret file; confirm"
+        if any(_unwires(kind, path) for kind, path in writes):
+            return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"
+        if any(secret_path(path) or "/.ssh/" in _norm(path) for _, path in writes):
+            return "ask", "R07: writes a possible secret file from the shell; confirm"
         return "allow", ""
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         path = str(tool_input.get("file_path") or tool_input.get("path") or "").lower()
         if ".git/" in path or "/.ssh/" in "/" + path or secret_path(path):
             return "deny", f"R07: refuse write to protected/secret path ({path})"
+        if wiring_path(path):
+            return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"
         return "allow", ""
     return "allow", ""
 
