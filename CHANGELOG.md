@@ -54,8 +54,11 @@ Not yet tagged. Newest first.
 ### Install and update (2026-12-16)
 
 - **`install.sh --force`** no longer destroys your files: each file, folder or
-  link it replaces is first moved to `.devmode/backups/<UTC timestamp>/<path>`, and
+  link it replaces is first moved to `.devmode/backups/<UTC timestamp>/`, renamed
+  (`dot-claude/skills/tdd.bak`) so no host loads it as live, and
   every backup path is printed. Files that already match are left alone.
+- **Codex config:** `update.sh` no longer claims a `.codex/config.toml` that has
+  none of devmode's keys; it adds the missing keys and leaves the file yours.
 - **Symlinks:** install and update never write through a link that leads
   outside the project; that path is skipped with a warning. A `.devmode/`
   linked outside stops the run before anything is written.

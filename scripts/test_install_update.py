@@ -266,9 +266,19 @@ STAMP = r"\d{8}T\d{6}Z"
 class ForceBackupTests(InstallerCase):
     """--force replaces devmode's files but never destroys the user's copy."""
 
+    @staticmethod
+    def backup_name(relative: str) -> str:
+        """Where a backup of <relative> lands under one stamp: a leading dot
+        becomes `dot-` and the last part gains `.bak`, so no backed-up skill,
+        CLAUDE.md or AGENTS.md is ever discovered by a host."""
+        parts = ["dot-" + p[1:] if p.startswith(".") else p for p in relative.split("/")]
+        parts[-1] += ".bak"
+        return "/".join(parts)
+
     def backups(self, relative: str) -> list[Path]:
         root = self.project / ".devmode" / "backups"
-        return sorted(p / relative for p in root.glob("*") if (p / relative).exists() or (p / relative).is_symlink())
+        name = self.backup_name(relative)
+        return sorted(p / name for p in root.glob("*") if (p / name).exists() or (p / name).is_symlink())
 
     def test_force_moves_every_user_file_aside_before_replacing_it(self) -> None:
         self.write("CLAUDE.md", "my claude rules\n")
@@ -287,7 +297,7 @@ class ForceBackupTests(InstallerCase):
             backups = self.backups(relative)
             self.assertEqual(1, len(backups), relative)
             self.assertRegex(str(backups[0].relative_to(self.project)),
-                             r"^\.devmode/backups/" + STAMP + "/" + re.escape(relative) + "$")
+                             r"^\.devmode/backups/" + STAMP + "/" + re.escape(self.backup_name(relative)) + "$")
             self.assertEqual(content, backups[0].read_text(encoding="utf-8"))
             self.assertIn(str(backups[0].relative_to(self.project)), proc.stdout)
             self.assertNotEqual(content, self.read(relative), f"--force did not replace {relative}")
@@ -328,7 +338,15 @@ class ForceBackupTests(InstallerCase):
 
     def test_a_backed_up_skill_is_kept_out_of_the_skill_folders(self) -> None:
         self.write(".claude/skills/tdd/SKILL.md", "my tdd skill\n")
+        self.write("CLAUDE.md", "my claude rules\n")
+        self.write("AGENTS.md", "my codex rules\n")
         self.install("--force")
+        root = self.project / ".devmode" / "backups"
+        found = [p.relative_to(root) for p in root.rglob("*")]
+        self.assertTrue(found)
+        for path in found:
+            self.assertFalse(any(part.startswith(".") for part in path.parts), path)
+            self.assertNotIn(path.name, ("CLAUDE.md", "AGENTS.md"), path)
         for folder in (".claude/skills", ".agents/skills"):
             base = self.project / folder
             if base.exists():
@@ -489,6 +507,17 @@ class CodexConfigShapeTests(InstallerCase):
         self.assertIn("by hand", output)
         for line in hand:
             self.assertIn(line, output)
+
+    def test_a_user_config_with_no_devmode_key_is_not_adopted(self) -> None:
+        path = self.install_with_config('model = "o3"\n')
+
+        proc = self.update()
+
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("devmode-managed", text.splitlines()[0])
+        self.assertIn('model = "o3"', text)
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        self.assertIn("no devmode marker", proc.stdout + proc.stderr)
 
     def test_inline_table_is_left_untouched(self) -> None:
         text = "project_doc_max_bytes = 1024\nfeatures = { hooks = false }\n"

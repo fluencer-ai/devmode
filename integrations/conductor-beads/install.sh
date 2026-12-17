@@ -40,8 +40,9 @@
 #   --beads-stealth      Run `bd init --stealth` (.beads/ stays local/gitignored).
 #   --force              Replace existing files written by this installer. Each
 #                        file, folder or link whose content differs is first
-#                        moved aside to .devmode/backups/<UTC timestamp>/<path>,
-#                        and every backup path is printed. Review, then delete them.
+#                        moved aside to .devmode/backups/<UTC timestamp>/ (renamed
+#                        dot-<name>, <name>.bak so it never loads), and every
+#                        backup path is printed. Review, then delete them.
 #   -h, --help           Show this help.
 #
 set -euo pipefail
@@ -114,13 +115,16 @@ fi
 # moved aside first, under one UTC stamp per run, and each backup is printed.
 BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_COUNT=0
-# Backups live under .devmode/backups/<stamp>/<same path>, never next to the
-# original: a backed-up skill folder left in .claude/skills would still load.
+# Backups live under .devmode/backups/<stamp>/, never next to the original.
+# Each leading dot becomes `dot-` and the last part gains `.bak`
+# (.claude/skills/tdd -> dot-claude/skills/tdd.bak, CLAUDE.md -> CLAUDE.md.bak),
+# so no host discovers a backed-up skill, CLAUDE.md or AGENTS.md as live.
 back_up() {
-  local path="$1" rel="${1#"$PROJECT_DIR"/}" n=1 backup parent
-  backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$rel"
+  local path="$1" rel="${1#"$PROJECT_DIR"/}" n=1 name backup parent
+  name="$(printf '%s' "$rel" | sed -e 's#^\.#dot-#' -e 's#/\.#/dot-#g').bak"
+  backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$name"
   while [ -e "$backup" ] || [ -L "$backup" ]; do
-    backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$rel-$n"; n=$((n + 1))
+    backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$name-$n"; n=$((n + 1))
   done
   parent="$(dirname "$backup")"
   if ! write_allowed "$parent"; then

@@ -307,6 +307,7 @@ def codex_config(template_path, path):
         refuse(shape, by_hand)
         return
     refreshed, added, kept, missing = [], [], [], {}
+    matched = 0
 
     for (table, key), (_, template_line) in wanted.items():
         label = "%s.%s" % (table, key) if table else key
@@ -316,6 +317,7 @@ def codex_config(template_path, path):
             continue
         index, current = present[(table, key)]
         if current.strip() == template_line.strip():
+            matched += 1
             continue
         if owned:
             out[index] = template_line
@@ -328,8 +330,10 @@ def codex_config(template_path, path):
     marker = next((line for line in template if MARKER.match(line)), None)
     if marker and owned:
         out = [marker if MARKER.match(line) else line for line in out]
-    elif marker and not kept:
-        # Nothing diverged, so this is an unmodified older template: adopt it.
+    elif marker and not kept and matched:
+        # Some template keys are there and none diverged, so this is an
+        # unmodified older template: adopt it. A file with no devmode key at
+        # all is the user's own, and stays theirs.
         out.insert(0, marker)
         owned = True
 
