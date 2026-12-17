@@ -200,6 +200,23 @@ class GuardrailTest(unittest.TestCase):
             else:
                 self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
 
+    # S3: the same command in another spelling gets the same decision
+    def test_sudo_is_refused_by_its_basename(self):
+        for cmd in ("/usr/bin/sudo rm x", "/usr/local/bin/sudo -n ls", "\\sudo ls", '"sudo" ls',
+                    "env A=1 /usr/bin/sudo ls", "ls && /usr/bin/sudo ls", "(/usr/bin/sudo ls)", "sudo\tls"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+        self.assertEqual(bash("ls /usr/bin/sudoedit-notes")[0], "allow")
+
+    def test_force_push_is_refused_in_any_flag_spelling(self):
+        for cmd in ("git push -uf origin main", "git push -fu origin main", "git push -vf", "git push --force-with-lease",
+                    "git push --force-with-lease=main:abc origin main", "git push --force-if-includes origin main",
+                    "git  push  -f", "git\tpush\t-f", "git push origin +main", "git -C repo push -f",
+                    "/usr/bin/git push -uf origin main", '"git" push -f'):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+        for cmd in ("git push -u origin main", "git push origin main", "git push --follow-tags",
+                    "git push origin main && tar -xzf a.tgz", "git pull -f"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
         self.assertEqual(bash("git status")[0], "allow")

@@ -167,6 +167,14 @@ class CodexHooksTest(HookCase):
         self.assert_allowed(self.run_lone_hook("", tool_name="Write",
                                                tool_input={"file_path": "src/app.py"}))
 
+    def test_fallback_reads_sudo_and_force_push_in_other_spellings(self):
+        # S3 in the fallback: a path to sudo, extra spaces and a short flag cluster with f.
+        for cmd in ("/usr/bin/sudo ls", "ls && /usr/bin/sudo ls", "git push -uf origin main",
+                    "git  push\t-fu", "git push --force-with-lease"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.run_lone_hook(cmd))
+        self.assert_allowed(self.run_lone_hook("git push -u origin main"))
+
     def test_fallback_still_allows_plain_commands(self):
         for cmd in ("ls -la", "rm build.log", "rm -r build", "git status"):
             with self.subTest(cmd=cmd):

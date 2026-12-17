@@ -331,14 +331,66 @@ def deletes_outside_temp(cmd: str) -> bool:
 # --- end R05/R06 v2
 
 
+# --- S3: judge the command a word names, not one spelling of it (`/usr/bin/sudo`, `"sudo"`, `git  push -uf`).
+_GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+def _segments(cmd: str):
+    """Words of each simple command as written (prefix words kept), in the command and in its ANSI-C reading."""
+    alt = _ansi_c(cmd)
+    for text in [cmd] + ([alt] if alt != cmd else []):
+        cur = []
+        for t in _words(text) + [";"]:
+            if t and set(t) <= _SEP:
+                if cur:
+                    yield cur
+                cur = []
+            else:
+                cur.append(t)
+
+
+def _name(tok: str) -> str:
+    return _os.path.basename(tok.strip("'\""))
+
+
+def runs_sudo(cmd: str) -> bool:
+    """True when a simple command runs sudo, by any path, as its program or behind a prefix (`env A=1 sudo`)."""
+    for w in _segments(cmd):
+        for t in w:
+            if _name(t) == "sudo":
+                return True
+            if not (re.match(r"^\w+=", t) or t in _PREFIX):
+                break
+    return False
+
+
+def force_pushes(cmd: str) -> bool:
+    """True when a `git ... push` carries a force flag in any spelling: `--force*`, a short cluster with `f`
+    (`-f`, `-uf`, `-fu`), or a `+refspec`."""
+    alt = _ansi_c(cmd)
+    for text in [cmd] + ([alt] if alt != cmd else []):
+        for w in simple_commands(text):
+            if _name(w[0]) != "git":
+                continue
+            i = 1
+            while i < len(w) and w[i].startswith("-"):
+                i += 2 if w[i] in _GIT_VALUE_OPTS else 1
+            if i >= len(w) or w[i] != "push":
+                continue
+            for a in w[i + 1:]:
+                if a.startswith("--force") or re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", a) or (a.startswith("+") and len(a) > 1):
+                    return True
+    return False
+
+
 def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
     """Pure core: return (decision, reason). decision in {allow, ask, deny}. First match wins."""
     if tool_name == "Bash":
         cmd = str(tool_input.get("command") or "")
         low = cmd.lower()
-        if re.search(r"(^|\s|;|&&|\|)sudo\s", cmd):
+        if re.search(r"(^|[\s;&|(`])(\S*/)?sudo\s", cmd) or runs_sudo(cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
-        if "git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd):
+        if ("git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd)) or force_pushes(cmd):
             return "deny", "R02: refuse force-push (rewrites shared history)"
         if "--no-verify" in low or "--no-gpg-sign" in low:
             return "deny", "R03: refuse --no-verify / hook bypass"

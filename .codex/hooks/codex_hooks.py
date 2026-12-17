@@ -345,9 +345,9 @@ def _fallback_evaluate(tool_name: str, tool_input: dict[str, Any]) -> tuple[str,
     if tool_name == "Bash":
         cmd = _command_from_input(tool_input)
         low = cmd.lower()
-        if re.search(r"(^|\s|;|&&|\|)sudo\s", cmd):
+        if re.search(r"(^|[\s;&|(`])(\S*/)?sudo\s", cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
-        if "git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd):
+        if re.search(r"\bgit\s+push\b", low) and re.search(r"(--force(\b|=)|\s-[a-z]*f[a-z]*\b|\s\+\w)", low):
             return "deny", "R02: refuse force-push"
         if "--no-verify" in low or "--no-gpg-sign" in low:
             return "deny", "R03: refuse hook bypass"
