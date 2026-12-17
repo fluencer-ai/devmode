@@ -40,6 +40,9 @@ Not yet tagged. Newest first.
 - **Goal brief:** `goal_brief.py scaffold` refuses an empty or whitespace-only
   spec: it exits 2 with one line on stderr and writes nothing, instead of a
   generic brief.
+- **Hidden flag:** the audit and setup read `disable-model-invocation` the
+  same way (`true` in any case, quoted or not); setup used to accept only a
+  bare lowercase `true`.
 - **One frontmatter reader:** `audit_skills.py`, `build_skill_index.py` and
   `devmode_setup.py` read a skill's description through
   `scripts/skill_frontmatter.py`. A quoted value is unwrapped only when it is

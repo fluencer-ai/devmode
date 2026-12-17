@@ -135,5 +135,25 @@ class OneDescriptionReadingTest(unittest.TestCase):
                 self.assertNotIn("def frontmatter(text", source)
 
 
+
+class HiddenFlagTest(unittest.TestCase):
+    """audit_skills and devmode_setup read `disable-model-invocation` the same way."""
+
+    def test_the_audit_and_setup_agree_on_the_hidden_flag(self):
+        import skill_frontmatter
+        cases = {"true": True, "True": True, "TRUE": True, '"true"': True,
+                 "false": False, "yes": False, "": False}
+        for raw, want in cases.items():
+            text = f"---\nname: x\ndisable-model-invocation: {raw}\ndescription: d\n---\n"
+            self.assertEqual(skill_frontmatter.hidden(skill_frontmatter.parse(text)), want, raw)
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "SKILL.md")
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                self.assertEqual(devmode_setup.frontmatter(path)[0]["hidden"], want, raw)
+        missing = skill_frontmatter.parse("---\nname: x\ndescription: d\n---\n")
+        self.assertFalse(skill_frontmatter.hidden(missing))
+        self.assertFalse(skill_frontmatter.hidden(None))
+
 if __name__ == "__main__":
     unittest.main()

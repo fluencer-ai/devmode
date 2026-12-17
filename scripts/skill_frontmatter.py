@@ -63,6 +63,13 @@ def _unquote(value: str) -> str:
     return value
 
 
+def hidden(fm: dict[str, str] | None) -> bool:
+    """True when `disable-model-invocation` is a YAML true (any case, quoted or not)."""
+    if not fm:
+        return False
+    return _unquote(fm.get("disable-model-invocation", "").strip()).lower() == "true"
+
+
 def description(text: str) -> str:
     """The `description` value as one line, or "" when there is none."""
     fields = _fields(text) or {}

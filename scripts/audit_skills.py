@@ -29,7 +29,7 @@ import os
 import re
 import sys
 
-from skill_frontmatter import description
+from skill_frontmatter import description, hidden
 from skill_frontmatter import parse as frontmatter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -64,7 +64,7 @@ def audit_skills() -> list[str]:
         elif fm["name"] != name:
             errors.append(f"{rel}: name '{fm['name']}' != folder '{name}'")
         desc = description(text)
-        if fm.get("disable-model-invocation", "").lower() != "true":
+        if not hidden(fm):
             errors.append(f"{rel}: leaf skills must set `disable-model-invocation: true` "
                           f"(the /devmode router is the only listed entry)")
         if len(desc) > DESC_BUDGET:

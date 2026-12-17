@@ -162,7 +162,7 @@ def frontmatter(path):
     fm = skill_frontmatter.parse(text)
     if fm is None:
         return {}, ""
-    return ({"hidden": fm.get("disable-model-invocation") == "true"},
+    return ({"hidden": skill_frontmatter.hidden(fm)},
             skill_frontmatter.description(text))
 
 
