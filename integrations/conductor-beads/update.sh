@@ -36,7 +36,10 @@ step() { printf "\n%s== %s ==%s\n" "$c_blue" "$*" "$c_off"; }
 
 # .codex/config.toml has to be able to EVOLVE. Leaving any divergent file frozen
 # forever means a template fix never reaches a project. wiring.py codex-config
-# merges only the keys the template declares and keeps everything else.
+# merges only the keys the template declares and keeps everything else. When the
+# file uses a TOML shape that merge cannot edit safely (inline tables, dotted
+# keys), does not parse, or Python has no tomllib (before 3.11), it is left as it
+# is, the warning says what to add by hand, and it is not recorded as managed.
 merge_codex_config() {
   local src="$1" dst="$2" summary
   write_allowed "$dst" || return 0
@@ -57,6 +60,7 @@ merge_codex_config() {
     return 1
   fi
   case "$summary" in
+    refused:*)    warn ".codex/config.toml left untouched: ${summary#refused: }" ;;
     user-owned:*) warn ".codex/config.toml: ${summary#user-owned: } (no devmode marker)" ;;
     *)            mark_managed "${dst#"$P"/}"; ok ".codex/config.toml: $summary" ;;
   esac

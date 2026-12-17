@@ -15,6 +15,7 @@ drift. Each command is one small, idempotent edit of one project file:
 
 Invalid JSON is never rewritten: the command prints the error and exits 1.
 """
+import copy
 import json
 import os
 import re
@@ -218,17 +219,93 @@ def insert_missing(lines, missing):
     return result
 
 
+def template_setting(table, line):
+    return "%s.%s" % (table, line.strip()) if table else line.strip()
+
+
+def lookup(data, table, key):
+    """-> (found, value) for a template key in parsed TOML."""
+    scope = data.get(table) if table else data
+    if not isinstance(scope, dict) or key not in scope:
+        return False, None
+    return True, scope[key]
+
+
+def refuse(reason, settings, known=True):
+    """Leave the file as it is and say what to set by hand. known=False means
+    the file could not be read as TOML, so every devmode setting is listed."""
+    if not known:
+        hint = "check by hand that it sets: %s" % ", ".join(settings)
+    elif settings:
+        hint = "add by hand: %s" % ", ".join(settings)
+    else:
+        hint = "nothing to add by hand: your values already match"
+    print("refused: %s; %s" % (reason, hint))
+
+
+def unsafe_shape(lines, data, tables):
+    """Why the line merge cannot edit a template table, or None. TOML lets a
+    table be written as dotted keys or an inline table with no [table] header;
+    the merge only understands the header form."""
+    headers = {table_header(line, index) for index, line in enumerate(lines)}
+    root_keys = [key for (table, key) in scan(lines) if table == ""]
+    for table in tables:
+        if table not in data or table in headers:
+            continue
+        if table in root_keys:
+            return "it sets [%s] as an inline table (%s = { ... })" % (table, table)
+        if any(key.startswith(table + ".") for key in root_keys):
+            return "it sets [%s] with dotted keys (%s.<key> = ...)" % (table, table)
+    return None
+
+
 def codex_config(template_path, path):
     """Merge; print a one-line summary. A leading 'user-owned: ' means the file
-    has no devmode marker, so the caller must not record it as managed."""
+    has no devmode marker, and 'refused: ' that the file was left untouched
+    because the merge cannot edit it safely: in both cases the caller must not
+    record it as managed."""
     with open(template_path, encoding="utf-8") as handle:
-        template = handle.read().splitlines()
+        template_text = handle.read()
+    template = template_text.splitlines()
     with open(path, encoding="utf-8") as handle:
         original = handle.read()
     out = original.splitlines()
 
     owned = any(MARKER.match(line) for line in out)
     wanted, present = scan(template), scan(out)
+    every_setting = [template_setting(table, line) for (table, _), (_, line) in wanted.items()]
+
+    # The merge edits lines; only a real TOML parser can tell whether those
+    # lines mean what the merge assumes. tomllib ships with Python 3.11+.
+    try:
+        import tomllib
+    except ImportError:
+        refuse("checking it safely needs Python 3.11 or later (tomllib)", every_setting, known=False)
+        return
+    try:
+        data = tomllib.loads(original)
+    except tomllib.TOMLDecodeError as error:
+        refuse("it does not parse as TOML (%s)" % error, every_setting, known=False)
+        return
+    template_data = tomllib.loads(template_text)
+
+    # What the file must hold after the merge: template values where the key is
+    # missing (or the file is devmode's), the user's values everywhere else.
+    expected, by_hand = copy.deepcopy(data), []
+    for (table, key), (_, line) in wanted.items():
+        value = lookup(template_data, table, key)[1]
+        found, current = lookup(data, table, key)
+        if found and (not owned or current == value):
+            continue
+        by_hand.append(template_setting(table, line))
+        if table and not isinstance(expected.get(table), dict):
+            expected[table] = {}
+        (expected[table] if table else expected)[key] = value
+
+    shape = unsafe_shape(out, data, {table for (table, _) in wanted if table})
+    if shape:
+        refuse(shape, by_hand)
+        return
     refreshed, added, kept, missing = [], [], [], {}
 
     for (table, key), (_, template_line) in wanted.items():
@@ -257,6 +334,13 @@ def codex_config(template_path, path):
         owned = True
 
     text = "\n".join(out).rstrip("\n") + "\n"
+    try:
+        equivalent = tomllib.loads(text) == expected
+    except tomllib.TOMLDecodeError:
+        equivalent = False
+    if not equivalent:
+        refuse("the line merge would not keep it valid, equivalent TOML", by_hand)
+        return
     if text != original:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)

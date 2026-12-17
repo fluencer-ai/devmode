@@ -204,7 +204,9 @@ what to update:
   replacing project-owned Codex settings. `.codex/config.toml` is **merged, not
   replaced**: only the keys devmode declares are refreshed (marked in-file by the
   `devmode-managed` line); your own keys, tables and comments survive, and a file
-  without that marker never has a value rewritten.
+  without that marker never has a value rewritten. A file the merge cannot edit
+  safely (inline tables, dotted keys, invalid TOML, or Python without `tomllib`)
+  is left untouched, with a warning listing what to add by hand.
   **Never touches** the project's `CLAUDE.md`, `UBIQUITOUS_LANGUAGE.md`, conductor
   product/tracks/patterns, `.devmode/scorecard.json`, `.beads/memories.jsonl`,
   the dashboard, or any code.

@@ -461,5 +461,83 @@ class SymlinkContainmentTests(InstallerCase):
         self.assertIn("project_doc_max_bytes = 65536", (real / "config.toml").read_text(encoding="utf-8"))
 
 
+class CodexConfigShapeTests(InstallerCase):
+    """update merges .codex/config.toml line by line. When the file uses a TOML
+    shape that merge cannot edit safely, or Python cannot check it, update must
+    leave it untouched, say what to add by hand, and not claim it as managed."""
+
+    def install_with_config(self, text: str) -> Path:
+        path = self.write(".codex/config.toml", text)
+        self.install()
+        self.assertEqual(text, path.read_text(encoding="utf-8"), "install must keep a user config")
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        return path
+
+    def assert_refused(self, path: Path, text: str, proc: subprocess.CompletedProcess, *hand: str) -> None:
+        self.assertEqual(text, path.read_text(encoding="utf-8"), "the config must be left untouched")
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        output = proc.stdout + proc.stderr
+        self.assertIn(".codex/config.toml left untouched", output)
+        self.assertIn("by hand", output)
+        for line in hand:
+            self.assertIn(line, output)
+
+    def test_inline_table_is_left_untouched(self) -> None:
+        text = "project_doc_max_bytes = 1024\nfeatures = { hooks = false }\n"
+        path = self.install_with_config(text)
+
+        proc = self.update()
+
+        self.assert_refused(
+            path, text, proc, "inline table", "features.multi_agent = true",
+            "agents.max_concurrent_threads_per_session = 8",
+        )
+
+    def test_dotted_keys_in_a_managed_file_are_left_untouched(self) -> None:
+        text = (
+            "# devmode-managed: codex-config v1\n"
+            "project_doc_max_bytes = 65536\n"
+            "features.hooks = true\n"
+            "[agents]\n"
+            "max_concurrent_threads_per_session = 8\n"
+        )
+        path = self.install_with_config(text)
+
+        proc = self.update()
+
+        self.assert_refused(path, text, proc, "dotted keys", "features.multi_agent = true")
+        self.assertNotIn("features.hooks = true,", proc.stdout, "a matching value needs no hand edit")
+
+    def test_unparseable_toml_is_left_untouched(self) -> None:
+        text = "project_doc_max_bytes = \n[features]\nhooks = true\n"
+        path = self.install_with_config(text)
+
+        proc = self.update()
+
+        self.assert_refused(path, text, proc, "does not parse")
+
+    def test_without_tomllib_a_drifted_config_is_left_untouched(self) -> None:
+        text = "project_doc_max_bytes = 1024\n[features]\nhooks = false\n"
+        path = self.install_with_config(text)
+        shim = self.tmp / "no-tomllib"
+        shim.mkdir()
+        (shim / "tomllib.py").write_text('raise ImportError("no tomllib here")\n', encoding="utf-8")
+        self.env["PYTHONPATH"] = str(shim)
+
+        proc = self.update()
+
+        self.assert_refused(path, text, proc, "Python 3.11", "features.multi_agent = true")
+
+    def test_merge_that_would_break_the_file_is_refused(self) -> None:
+        # A quoted key is the same key to TOML, but not to the line merge, which
+        # would append a duplicate and leave a file Codex cannot load.
+        text = '"project_doc_max_bytes" = 1024\n[features]\nhooks = true\nmulti_agent = true\n'
+        path = self.install_with_config(text)
+
+        proc = self.update()
+
+        self.assert_refused(path, text, proc, "agents.max_concurrent_threads_per_session = 8")
+
+
 if __name__ == "__main__":
     unittest.main()
