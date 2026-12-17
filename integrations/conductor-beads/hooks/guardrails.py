@@ -453,6 +453,7 @@ def force_pushes(cmd: str) -> bool:
 
 # --- S9: the guard's own wiring, and files a shell command writes.
 _WIRING_FILES = {"guardrails.py", "verify_gate.py", "devmode_phase_gate.py", "codex_hooks.py"}
+_WIRING_DIRS = ("/.claude/hooks/", "/.codex/hooks/", "/.devmode/cache/gates/")
 _WIRING_ENDS = ("/.claude/settings.json", "/.claude/settings.local.json", "/.codex/config.toml", "/.codex/hooks.json")
 
 
@@ -462,12 +463,13 @@ def _norm(arg: str) -> str:
 
 
 def wiring_path(arg: str) -> bool:
-    """The guard's own wiring: host settings that list the hooks, the hook folders, and the gate scripts.
+    """The guard's own wiring: host settings that list the hooks, the hook folders, the gate scripts, and
+    the state the Stop gates saved (how far they read a transcript; a forged one could hide an action).
     Editing them is legitimate, so it asks rather than denies; a silent edit could switch the guard off."""
     if not arg.strip("'\""):
         return False
     p = _norm(arg)
-    return p.endswith(_WIRING_ENDS) or "/.claude/hooks/" in p + "/" or "/.codex/hooks/" in p + "/" \
+    return p.endswith(_WIRING_ENDS) or any(part in p + "/" for part in _WIRING_DIRS) \
         or p.rsplit("/", 1)[-1] in _WIRING_FILES
 
 
@@ -620,7 +622,7 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
         if any(reads_secret(text) for text in _readings(cmd)):
             return "ask", "R06: reading a possible secret file; confirm"
         if any(_unwires(kind, path) for kind, path in writes):
-            return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"
+            return "ask", "R08: changes the guard's own wiring (hook settings, gate scripts or gate state); confirm"
         if any(secret_path(path) or "/.ssh/" in _norm(path) for _, path in writes):
             return "ask", "R07: writes a possible secret file from the shell; confirm"
         return "allow", ""
@@ -629,7 +631,7 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
         if ".git/" in path or "/.ssh/" in "/" + path or secret_path(path):
             return "deny", f"R07: refuse write to protected/secret path ({path})"
         if wiring_path(path):
-            return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"
+            return "ask", "R08: changes the guard's own wiring (hook settings, gate scripts or gate state); confirm"
         return "allow", ""
     return "allow", ""
 

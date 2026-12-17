@@ -255,6 +255,16 @@ class GuardrailTest(unittest.TestCase):
                      "src/hooks/useThing.ts", "test_guardrails.py", ".claude/settings.json.example"):
             self.assertEqual(write(path)[0], "allow", path)
 
+    def test_writes_to_the_gates_saved_state_ask(self):
+        # The Stop gates keep how far they read in ~/.devmode/cache/gates; a forged state could hide an action.
+        for path in ("/Users/me/.devmode/cache/gates/abc.json", "~/.devmode/cache/gates/x", ".devmode/cache/gates/"):
+            self.assertEqual(write(path)[0], "ask", path)
+        for cmd in ("echo {} > ~/.devmode/cache/gates/abc.json", "rm -f ~/.devmode/cache/gates/abc.json",
+                    "cd ~/.devmode/cache/gates && echo x > abc.json"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for path in (".devmode/cache/other.json", ".devmode/scorecard.json", "src/cache/gates.py"):
+            self.assertEqual(write(path)[0], "allow", path)
+
     def test_shell_writes_to_the_guards_wiring_ask(self):
         for cmd in ("echo {} > .claude/settings.json", "cat x >> .claude/settings.local.json",
                     "printf x >.claude/hooks/guardrails.py", "echo x>.claude/settings.json",
