@@ -315,15 +315,46 @@ def _is_root_target(arg: str) -> bool:
     return ("/" if arg.startswith("/") else "") + "/".join(parts) in _ROOT_TARGETS
 
 
+def _fallback_text(cmd: str) -> str:
+    """The raw text in lower case with escapes and quotes dropped, so `\\rm`, `"rm"` and
+    `bash -c "rm ..."` read as `rm`. A separator or `#` inside quotes is part of a word."""
+    text = re.sub(r"\\(?=\w)", "", cmd.lower())
+    text = re.sub(r"\"[^\"]*\"|'[^']*'", lambda q: re.sub(r"[;&|\n)`#]", "_", q.group(0)), text)
+    return text.replace('"', "").replace("'", "")
+
+
+# Words that run what follows them as a command (a shell runs its `-c` string, which _fallback_text opened).
+_FALLBACK_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate",
+                      "timeout", "sh", "bash", "zsh", "dash", "ksh", "eval", "su", "ssh", "watch"}
+_FALLBACK_PREFIX = {"then", "do", "else", "if", "while", "until", "!", "{"}
+
+
+def _fallback_runs_sudo(cmd: str) -> bool:
+    """R01 for the fallback: sudo by any path in command position, or anywhere after a word that runs its
+    arguments (`nice -n 5 /usr/bin/sudo`). Named as an operand (`file /usr/bin/sudo`) it does not run."""
+    for seg in re.split(r"[;&|\n()`]+", _fallback_text(cmd)):
+        wrapped = False
+        words = seg.split()
+        for i, word in enumerate(words):
+            name = os.path.basename(word)
+            if name == "sudo":
+                return True
+            if wrapped:
+                continue
+            if name in ("command", "builtin") and words[i + 1:i + 2] in (["-v"], ["-V"]):
+                break
+            wrapped = name in _FALLBACK_WRAPPERS
+            if not (wrapped or re.match(r"^\w+=", word) or word in _FALLBACK_PREFIX):
+                break
+    return False
+
+
 def _fallback_rm(cmd: str) -> tuple[str, str] | None:
     """R05 for the fallback: a recursive force delete in any flag spelling
-    (`-rf`, `-r -f`, `--recursive --force`). It scans the raw text in lower
-    case with quotes and escapes dropped, so `\\rm`, `"rm"`, `bash -c "rm ..."`,
-    a subshell and `$(...)` all count. Root targets are refused."""
-    text = re.sub(r"\\(?=\w)", "", cmd.lower())
-    # A separator or `#` inside quotes is part of a word, not the end of the command.
-    text = re.sub(r"\"[^\"]*\"|'[^']*'", lambda q: re.sub(r"[;&|\n)`#]", "_", q.group(0)), text)
-    text = text.replace('"', "").replace("'", "")
+    (`-rf`, `-r -f`, `--recursive --force`). It scans _fallback_text, so `\\rm`,
+    `"rm"`, `bash -c "rm ..."`, a subshell and `$(...)` all count. Root targets
+    are refused."""
+    text = _fallback_text(cmd)
     for m in re.finditer(r"(?:^|[\s;&|(`/])rm(?=\s)", text):
         rest = re.split(r"[;&|\n)`]", text[m.end():], maxsplit=1)[0]
         recursive = force = False
@@ -355,7 +386,7 @@ def _fallback_evaluate(tool_name: str, tool_input: dict[str, Any]) -> tuple[str,
     if tool_name == "Bash":
         cmd = _command_from_input(tool_input)
         low = cmd.lower()
-        if re.search(r"(^|[\s;&|(`])(\S*/)?sudo\s", cmd):
+        if re.search(r"(^|[\s;&|(`])sudo\s", cmd) or _fallback_runs_sudo(cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
         if re.search(r"\bgit\s+push\b", low) and re.search(r"(--force(\b|=)|\s-[a-z]*f[a-z]*\b|\s\+\w)", low):
             return "deny", "R02: refuse force-push"

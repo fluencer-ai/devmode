@@ -212,6 +212,16 @@ class GuardrailTest(unittest.TestCase):
             self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
         self.assertEqual(bash("ls /usr/bin/sudoedit-notes")[0], "allow")
 
+    def test_sudo_as_an_operand_is_not_run(self):
+        # A path to sudo that a read-only program only names is allowed; run, by any wrapper, it is refused.
+        for cmd in ("file /usr/bin/sudo && echo ok", "ls -l /usr/bin/sudo | head", "which sudo",
+                    "stat /usr/bin/sudo; echo done"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+        for cmd in ("/usr/bin/sudo rm x", "nice -n 5 /usr/bin/sudo ls", "timeout 5 /usr/bin/sudo ls",
+                    "time -p /usr/bin/sudo ls", "xargs -0 /usr/bin/sudo rm", "echo `/usr/bin/sudo ls`",
+                    "echo $(/usr/bin/sudo ls)", "(sudo ls)", "echo `sudo ls`", "env -i /usr/bin/sudo ls"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+
     def test_force_push_is_refused_in_any_flag_spelling(self):
         for cmd in ("git push -uf origin main", "git push -fu origin main", "git push -vf", "git push --force-with-lease",
                     "git push --force-with-lease=main:abc origin main", "git push --force-if-includes origin main",

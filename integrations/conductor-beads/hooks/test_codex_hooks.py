@@ -274,6 +274,14 @@ class CodexHooksTest(HookCase):
                 self.assert_denied(self.run_lone_hook(cmd))
         self.assert_allowed(self.run_lone_hook("git push -u origin main"))
 
+    def test_fallback_allows_sudo_as_an_operand(self):
+        for cmd in ("file /usr/bin/sudo && echo ok", "ls -l /usr/bin/sudo | head"):
+            with self.subTest(cmd=cmd):
+                self.assert_allowed(self.run_lone_hook(cmd))
+        for cmd in ("/usr/bin/sudo rm x", "nice -n 5 /usr/bin/sudo ls", '"sudo" ls', "echo `/usr/bin/sudo ls`"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.run_lone_hook(cmd))
+
     def test_fallback_still_allows_plain_commands(self):
         for cmd in ("ls -la", "rm build.log", "rm -r build", "git status"):
             with self.subTest(cmd=cmd):

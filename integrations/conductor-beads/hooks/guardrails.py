@@ -372,13 +372,27 @@ def _name(tok: str) -> str:
     return _os.path.basename(tok.strip("'\""))
 
 
+# Prefix words that run their arguments as a command; `command -v` and `builtin -v` only look it up.
+_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate", "timeout"}
+
+
 def runs_sudo(cmd: str) -> bool:
-    """True when a simple command runs sudo, by any path, as its program or behind a prefix (`env A=1 sudo`)."""
+    """True when a simple command runs sudo, by any path: as its program, behind a prefix (`env A=1 sudo`),
+    anywhere after a wrapper that runs its arguments (`nice -n 5 /usr/bin/sudo`), or after a backtick.
+    Named as an operand of another program (`file /usr/bin/sudo`) it does not run."""
     for w in _segments(cmd):
-        for t in w:
+        if any(_name(part) == "sudo" for t in w for part in t.split("`")[1:]):
+            return True
+        wrapped = False
+        for i, t in enumerate(w):
             if _name(t) == "sudo":
                 return True
-            if not (re.match(r"^\w+=", t) or t in _PREFIX):
+            if wrapped:
+                continue
+            if _name(t) in ("command", "builtin") and w[i + 1:i + 2] in (["-v"], ["-V"]):
+                break
+            wrapped = _name(t) in _WRAPPERS
+            if not (wrapped or re.match(r"^\w+=", t) or t in _PREFIX):
                 break
     return False
 
@@ -495,7 +509,7 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
     if tool_name == "Bash":
         cmd = str(tool_input.get("command") or "")
         low = cmd.lower()
-        if re.search(r"(^|[\s;&|(`])(\S*/)?sudo\s", cmd) or runs_sudo(cmd):
+        if re.search(r"(^|[\s;&|(`])sudo\s", cmd) or runs_sudo(cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
         if ("git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd)) or force_pushes(cmd):
             return "deny", "R02: refuse force-push (rewrites shared history)"
