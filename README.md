@@ -497,6 +497,7 @@ devmode/
 │   ├── audit_skills.py          # pack auditor (consistency, links, overlap, budgets)
 │   ├── build_skill_index.py     # writes references/skill-index.md from the frontmatter
 │   ├── devmode_setup.py         # what ./setup runs (install, check, report, uninstall)
+│   ├── skill_frontmatter.py     # the one frontmatter and description reader the three above share
 │   ├── memory.py                # append-only project + personal memory
 │   ├── scorecard.py             # per-phase 5-criteria self-scoring + trend
 │   ├── dashboard.py             # self-contained HTML dashboard generator

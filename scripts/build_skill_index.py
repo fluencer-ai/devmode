@@ -10,26 +10,18 @@ skill keeps for the cases that need them.
   python3 scripts/build_skill_index.py --check   exit 1 if the index is stale
 """
 import os
-import re
 import sys
+
+import skill_frontmatter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "references", "skill-index.md")
 
 
 def description(path):
+    """The skill's description as one index row: space runs collapsed."""
     with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    if not text.startswith("---"):
-        return ""
-    fm = text.split("---", 2)[1]
-    m = re.search(r"^description:\s*(.*?)(?=^[\w-]+:|\Z)", fm, re.M | re.S)
-    if not m:
-        return ""
-    raw = m.group(1).strip()
-    if raw[:2] in (">-", "|-") or raw[:1] in (">", "|"):
-        raw = raw.lstrip(">|-")
-    return " ".join(raw.split()).strip("'\"")
+        return " ".join(skill_frontmatter.description(fh.read()).split())
 
 
 def render(root=ROOT):

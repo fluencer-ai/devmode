@@ -29,6 +29,9 @@ import os
 import re
 import sys
 
+from skill_frontmatter import description
+from skill_frontmatter import parse as frontmatter
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILLS_DIR = os.path.join(ROOT, "skills")
 LINE_BUDGET = 500
@@ -36,26 +39,6 @@ DESC_BUDGET = 300  # the orchestrator routes from the index; descriptions stay o
 LINK_RE = re.compile(r"\]\(([^)]+)\)")
 
 GREEN, RED, YELLOW, DIM, OFF = "\033[32m", "\033[31m", "\033[33m", "\033[2m", "\033[0m"
-
-
-def frontmatter(text: str) -> dict | None:
-    """Parse the leading --- ... --- block into a flat key->value dict."""
-    if not text.startswith("---"):
-        return None
-    end = text.find("\n---", 3)
-    if end == -1:
-        return None
-    block = text[3:end]
-    data: dict[str, str] = {}
-    key = None
-    for line in block.splitlines():
-        m = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
-        if m:
-            key = m.group(1)
-            data[key] = m.group(2).strip()
-        elif key and line.strip():  # folded/continued value (e.g. `>-` blocks)
-            data[key] = (data[key] + " " + line.strip()).strip()
-    return data
 
 
 def audit_skills() -> list[str]:
@@ -80,7 +63,7 @@ def audit_skills() -> list[str]:
             errors.append(f"{rel}: frontmatter missing `name`")
         elif fm["name"] != name:
             errors.append(f"{rel}: name '{fm['name']}' != folder '{name}'")
-        desc = re.sub(r"^[>|]-?\s*", "", fm.get("description", ""))
+        desc = description(text)
         if fm.get("disable-model-invocation", "").lower() != "true":
             errors.append(f"{rel}: leaf skills must set `disable-model-invocation: true` "
                           f"(the /devmode router is the only listed entry)")
@@ -108,7 +91,8 @@ def audit_agents() -> list[str]:
     print(f"{DIM}Auditing {len(files)} agents…{OFF}")
     for f in files:
         rel = os.path.relpath(os.path.join(agents_dir, f), ROOT)
-        fm = frontmatter(open(os.path.join(agents_dir, f), encoding="utf-8").read())
+        text = open(os.path.join(agents_dir, f), encoding="utf-8").read()
+        fm = frontmatter(text)
         stem = f[:-3]
         if fm is None:
             errors.append(f"{rel}: missing/malformed frontmatter")
@@ -117,7 +101,7 @@ def audit_agents() -> list[str]:
                 errors.append(f"{rel}: frontmatter missing `name`")
             elif fm["name"] != stem:
                 errors.append(f"{rel}: name '{fm['name']}' != file '{stem}'")
-            if not fm.get("description"):
+            if not description(text):
                 errors.append(f"{rel}: frontmatter missing `description`")
         print(f"  {GREEN}✓{OFF} {stem}")
     return errors
@@ -403,8 +387,7 @@ def audit_overlap(threshold: float = 0.40) -> list[str]:
         p = os.path.join(SKILLS_DIR, name, "SKILL.md")
         if not os.path.isfile(p):
             continue
-        fm = frontmatter(open(p, encoding="utf-8").read()) or {}
-        kw = _keywords(fm.get("description", ""))
+        kw = _keywords(description(open(p, encoding="utf-8").read()))
         if kw:
             descs[name] = kw
     names = list(descs)
