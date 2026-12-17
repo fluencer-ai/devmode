@@ -9,13 +9,12 @@ drift. Each command is one small, idempotent edit of one project file:
   check-claude-gates PATH [--no-session]  exit 0 only if every gate is wired
   session-hook PATH [--no-session]      wire only the SessionStart memory hook
   codex-hooks PATH [--no-session]       wire the Codex adapter's events
-
---no-session (install --no-session-hook) also takes devmode's own SessionStart
-entry out again, matched by its exact command; every other hook stays.
   codex-config TEMPLATE PATH [--may-adopt]  merge the devmode keys into config.toml
   beads-off PATH                        set conductor/beads.json enabled:false
   inside ROOT PATH                      exit 0 if PATH's real path is in ROOT
 
+--no-session (install --no-session-hook) also takes devmode's own SessionStart
+entry out again, matched by its exact command; every other hook stays.
 Invalid JSON is never rewritten: the command prints the error and exits 1.
 """
 import copy
@@ -128,8 +127,10 @@ def session_hook(path, session=True):
     if not session:
         # Off: only ever remove, and leave the file byte for byte when there is
         # nothing of devmode's in it (or no file at all).
-        if unwire(path, data.get("hooks") if isinstance(data.get("hooks"), dict) else {},
-                  "SessionStart", SESSION):
+        # The same call serves .claude/settings.json and .codex/hooks.json.
+        hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+        removed = [unwire(path, hooks, "SessionStart", command) for command in (SESSION, CODEX)]
+        if any(removed):
             save_json(path, data)
         return
     start = data.setdefault("hooks", {}).setdefault("SessionStart", [])

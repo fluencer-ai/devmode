@@ -275,6 +275,14 @@ class SharedWiringTests(InstallerCase):
         self.assertEqual("{ not json\n", settings.read_text(encoding="utf-8"))
 
 
+class WiringUsageTests(InstallerCase):
+    def test_usage_lists_every_command(self) -> None:
+        proc = self.wiring(check=False)
+        self.assertEqual(2, proc.returncode)
+        for command in ("validate-json", "codex-hooks", "codex-config", "--may-adopt", "beads-off", "inside"):
+            self.assertIn(command, proc.stderr)
+
+
 class SessionHookOffTests(InstallerCase):
     """Re-running install with --no-session-hook must take devmode's own
     SessionStart entry out again, not only report it off. Every other hook,
@@ -325,6 +333,18 @@ class SessionHookOffTests(InstallerCase):
         self.install("--with-guardrails", "--no-session-hook")
         self.update()
         self.assertEqual(before, (self.read(".claude/settings.json"), self.read(".codex/hooks.json")))
+
+    def test_rerun_without_gates_also_takes_the_codex_session_hook_out(self) -> None:
+        self.install("--with-guardrails")
+        self.assertIn("SessionStart", json.loads(self.read(".codex/hooks.json"))["hooks"])
+
+        self.install("--no-session-hook")
+
+        codex = json.loads(self.read(".codex/hooks.json"))
+        self.assertNotIn("SessionStart", codex["hooks"])
+        self.assertIn("Stop", codex["hooks"], "the other Codex gates stay wired")
+        self.assertNotIn(CLAUDE % "session_resume.py",
+                         self.session_commands(json.loads(self.read(".claude/settings.json"))))
 
     def test_shared_group_keeps_the_user_hook(self) -> None:
         settings = self.write(".claude/settings.json", json.dumps({"hooks": {"SessionStart": [
@@ -464,6 +484,20 @@ class UpdateBackupTests(InstallerCase):
         before = self.all_backups()
         self.update()
         self.assertEqual(before, self.all_backups(), "an unchanged update keeps no new backup")
+
+    def test_update_backs_up_a_retired_skill_before_removing_it(self) -> None:
+        self.install()
+        self.write(".claude/skills/ux-design/SKILL.md", "my important notes\n")
+        with open(self.project / ".devmode/managed-files", "a", encoding="utf-8") as managed:
+            managed.write(".claude/skills/ux-design/\n")
+
+        proc = self.update()
+
+        self.assertFalse((self.project / ".claude/skills/ux-design").exists())
+        kept = self.backups(".claude/skills/ux-design")
+        self.assertEqual(1, len(kept))
+        self.assertEqual("my important notes\n", (kept[0] / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn(str(kept[0].relative_to(self.project)), proc.stdout)
 
     def test_update_with_nothing_edited_backs_up_nothing(self) -> None:
         self.install("--with-guardrails")

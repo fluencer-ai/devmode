@@ -106,7 +106,7 @@ replace_codex_skill_link() {
       warn "kept project-owned $rel"
       return 1
     fi
-    rm -rf -- "$destination"
+    if [ -L "$destination" ]; then rm -f -- "$destination"; else back_up "$destination"; fi
   fi
   ln -s "$target" "$destination"
   mark_managed "$rel"
@@ -326,8 +326,8 @@ for retired in architecture-boundaries divergent-ideation testing-principles con
   if ! write_allowed "$P/.claude/skills/$retired"; then
     continue
   elif is_managed ".claude/skills/$retired/"; then
-    rm -rf -- "$P/.claude/skills/$retired"
-    ok "retired skill removed: $retired (fused into another skill in v2)"
+    back_up "$P/.claude/skills/$retired"
+    ok "retired skill removed: $retired (fused into another skill in v2; a copy is in .devmode/backups)"
   else
     warn "kept project-owned .claude/skills/$retired/ (devmode v2 no longer ships it)"
   fi

@@ -7,6 +7,7 @@ import os
 import signal
 import time
 import unittest
+import unittest.mock
 
 from guardrails import evaluate
 
@@ -264,6 +265,12 @@ class GuardrailTest(unittest.TestCase):
             self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
         for path in (".devmode/cache/other.json", ".devmode/scorecard.json", "src/cache/gates.py"):
             self.assertEqual(write(path)[0], "allow", path)
+
+    def test_gates_state_under_a_custom_devmode_home_asks(self):
+        with unittest.mock.patch.dict(os.environ, {"DEVMODE_HOME": "/data/dm"}):
+            self.assertEqual(write("/data/dm/cache/gates/v.json")[0], "ask")
+            self.assertEqual(bash("echo {} > /data/dm/cache/gates/v.json")[0], "ask")
+            self.assertEqual(write("/data/dm/memories.jsonl")[0], "allow")
 
     def test_shell_writes_to_the_guards_wiring_ask(self):
         for cmd in ("echo {} > .claude/settings.json", "cat x >> .claude/settings.local.json",

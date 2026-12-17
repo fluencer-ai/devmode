@@ -469,7 +469,10 @@ def wiring_path(arg: str) -> bool:
     if not arg.strip("'\""):
         return False
     p = _norm(arg)
-    return p.endswith(_WIRING_ENDS) or any(part in p + "/" for part in _WIRING_DIRS) \
+    dirs = _WIRING_DIRS
+    if _os.environ.get("DEVMODE_HOME"):  # the gates keep their state under it when it is set
+        dirs += (_norm(_os.path.join(_os.environ["DEVMODE_HOME"], "cache", "gates")) + "/",)
+    return p.endswith(_WIRING_ENDS) or any(part in p + "/" for part in dirs) \
         or p.rsplit("/", 1)[-1] in _WIRING_FILES
 
 

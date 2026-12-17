@@ -15,14 +15,16 @@ Not yet tagged. Newest first.
   checksums of its start and end; any doubt means a full reread. Decisions are
   unchanged (0 differences over 400 generated transcripts per gate). The
   first stop on a transcript still reads it whole.
-- **Gate state is wiring:** a write to `~/.devmode/cache/gates/` asks (R08),
+- **Gate state is wiring:** a write to `~/.devmode/cache/gates/` (or
+  `$DEVMODE_HOME/cache/gates/` when that is set) asks (R08),
   as a forged state could make a gate skip an action.
 - **Session hook off (B9):** re-running `install.sh --no-session-hook` (and
   `update.sh` on a project with the hook off) removes devmode's own
   SessionStart entry from `.claude/settings.json`, and from
   `.codex/hooks.json`; other hooks, even in the same group, stay.
 - **Update backups (U1):** `update.sh` keeps a copy of a managed skill or file
-  that differs from what devmode would write before replacing it, in
+  that differs from what devmode would write before replacing it (and of a
+  managed skill v2 retired, before removing it), in
   `.devmode/backups/<stamp>/`, the same scheme as `install.sh --force`.
   Without a record of what was installed, a copy that is only one version
   behind also differs, so each release that changes a skill leaves a backup
