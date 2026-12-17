@@ -83,7 +83,11 @@ Flags:
 | `--beads` / `--beads-stealth` | Runs `bd init` (normal / local-only). |
 | `--force` | Replaces files written by this installer. Every existing file, folder or link whose content differs is first moved aside to `<path>.devmode-bak-<UTC timestamp>` and the backup path is printed: nothing of yours is deleted. Review the backups, then delete them (a backup folder under `.claude/skills` or `.agents/skills` still loads as a skill). |
 
-The script is **idempotent**: it overwrites nothing without `--force`, and with it keeps a backup of what it replaces. If the
+The script is **idempotent**: it overwrites nothing without `--force`, and with it keeps a backup of what it replaces.
+Neither `install.sh` nor `update.sh` writes through a symlink that leads outside the
+project (say, a `.claude` linked to your own `~/.claude`): that path is skipped with a
+warning, and a `.devmode/` linked outside stops the run before anything is written.
+Links that stay inside the project work as usual. If the
 project already has a `CLAUDE.md`, the base is written to `CLAUDE.devmode.md` and
 the host file only receives the `@CLAUDE.devmode.md` pointer. If it already has
 an `AGENTS.md`, the Codex base is written to `AGENTS.devmode.md` and the host

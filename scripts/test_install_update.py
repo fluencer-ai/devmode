@@ -327,5 +327,139 @@ class ForceBackupTests(InstallerCase):
         self.assertIn(".devmode-bak-", help_text)
 
 
+class SymlinkContainmentTests(InstallerCase):
+    """A target repo can ship symlinks. install and update must never write
+    through one that leads outside the project (say, to the user's own
+    ~/.claude); links that stay inside the project work as before."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.outside = self.tmp / "outside"
+        self.outside.mkdir()
+
+    def snapshot(self) -> dict[str, bytes | str]:
+        state: dict[str, bytes | str] = {}
+        for path in sorted(self.outside.rglob("*")):
+            key = str(path.relative_to(self.outside))
+            if path.is_symlink():
+                state[key] = "link:" + os.readlink(path)
+            elif path.is_file():
+                state[key] = path.read_bytes()
+            else:
+                state[key] = "dir"
+        return state
+
+    def link(self, relative: str, target: Path) -> Path:
+        path = self.project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+        return path
+
+    def test_install_never_writes_through_a_linked_folder(self) -> None:
+        user_claude = self.outside / "dot-claude"
+        user_claude.mkdir()
+        (user_claude / "settings.json").write_text('{"hooks": {}}', encoding="utf-8")
+        self.link(".claude", user_claude)
+        before = self.snapshot()
+
+        proc = self.install("--with-guardrails")
+
+        self.assertEqual(before, self.snapshot(), "install wrote outside the project")
+        self.assertIn("outside the project", proc.stdout + proc.stderr)
+        self.assertIn(".claude", proc.stdout + proc.stderr)
+        self.assertTrue((self.project / "conductor/workflow.md").is_file(), "the rest must still install")
+
+    def test_install_never_writes_through_linked_files(self) -> None:
+        settings = self.outside / "settings.json"
+        settings.write_text('{"hooks": {}}', encoding="utf-8")
+        rules = self.outside / "CLAUDE.md"
+        rules.write_text("user-level rules\n", encoding="utf-8")
+        agents = self.outside / "AGENTS.md"
+        agents.write_text("user-level codex rules\n", encoding="utf-8")
+        self.link(".claude/settings.json", settings)
+        self.link("CLAUDE.md", rules)
+        self.link("AGENTS.md", agents)
+        before = self.snapshot()
+
+        proc = self.install()
+
+        self.assertEqual(before, self.snapshot(), "install wrote through a link")
+        self.assertIn("outside the project", proc.stdout + proc.stderr)
+        self.assertTrue((self.project / "CLAUDE.md").is_symlink(), "the link itself is left alone")
+
+    def test_force_does_not_replace_or_follow_an_outside_link(self) -> None:
+        rules = self.outside / "CLAUDE.md"
+        rules.write_text("user-level rules\n", encoding="utf-8")
+        self.link("CLAUDE.md", rules)
+        before = self.snapshot()
+
+        self.install("--force")
+
+        self.assertEqual(before, self.snapshot())
+        self.assertTrue((self.project / "CLAUDE.md").is_symlink())
+        self.assertEqual([], [p for p in self.project.iterdir() if ".devmode-bak-" in p.name])
+
+    def test_update_never_writes_through_an_outside_link(self) -> None:
+        self.install("--with-guardrails")
+        settings = self.outside / "settings.json"
+        settings.write_text('{"hooks": {}}', encoding="utf-8")
+        config = self.outside / "config.toml"
+        config.write_text("project_doc_max_bytes = 1\n", encoding="utf-8")
+        skill = self.outside / "tdd"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("user-level skill\n", encoding="utf-8")
+        for relative, target in (
+            (".claude/settings.json", settings),
+            (".codex/config.toml", config),
+            (".claude/skills/tdd", skill),
+        ):
+            path = self.project / relative
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            path.symlink_to(target)
+        before = self.snapshot()
+
+        proc = self.update()
+
+        self.assertEqual(before, self.snapshot(), "update wrote through a link")
+        output = proc.stdout + proc.stderr
+        for relative in (".claude/settings.json", ".codex/config.toml", ".claude/skills/tdd"):
+            self.assertIn(relative, output)
+        self.assertIn("outside the project", output)
+
+    def test_state_folder_linked_outside_refuses_before_writing(self) -> None:
+        state = self.outside / "state"
+        state.mkdir()
+        self.link(".devmode", state)
+        before = self.snapshot()
+
+        proc = self.install(check=False)
+
+        self.assertNotEqual(0, proc.returncode)
+        self.assertIn(".devmode", proc.stderr)
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.project / "CLAUDE.md").exists(), "refusal must come before any write")
+
+        proc = self.update(check=False)
+        self.assertNotEqual(0, proc.returncode)
+        self.assertEqual(before, self.snapshot())
+
+    def test_links_that_stay_inside_the_project_still_work(self) -> None:
+        real = self.project / "config" / "codex"
+        real.mkdir(parents=True)
+        self.link(".codex", Path("config/codex"))
+
+        self.install()
+        self.assertTrue((real / "config.toml").is_file())
+        (real / "config.toml").write_text(
+            (real / "config.toml").read_text(encoding="utf-8").replace("65536", "1"), encoding="utf-8"
+        )
+
+        self.update()
+        self.assertIn("project_doc_max_bytes = 65536", (real / "config.toml").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

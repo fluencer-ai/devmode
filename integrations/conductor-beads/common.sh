@@ -3,12 +3,84 @@
 # Shared shell helpers for install.sh and update.sh.
 #
 # Sourced by both, so a check or a marker can never drift between them. The JSON
-# and TOML edits live in wiring.py next to this file. The sourcing script sets
-# DEVMODE_TARGET (the project root) before calling anything that needs it.
+# and TOML edits live in wiring.py next to this file. The sourcing script calls
+# set_target <project-root> before anything that needs DEVMODE_TARGET.
 
 WIRING="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wiring.py"
 
 AGENTS_POINTER_MARKER='<!-- devmode: Codex base process;'
+
+set_target() {
+  DEVMODE_TARGET="$1"
+  DEVMODE_TARGET_REAL="$(cd -P "$1" && pwd -P)"
+  ESCAPE_WARNED=" "
+}
+
+# --- symlink containment -----------------------------------------------------
+# A target repo can ship symlinks, and one may lead to user-level settings
+# outside the project (~/.claude, ~/.codex). devmode never writes, replaces or
+# removes anything through such a link. Links that stay inside the project are
+# fine.
+
+# link_stays_inside <link>: 0 when the link's real path is inside the project.
+link_stays_inside() {
+  local real
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "$WIRING" inside "$DEVMODE_TARGET_REAL" "$1"
+    return
+  fi
+  # Without python3 only a link to an existing folder can be resolved.
+  [ -d "$1" ] || return 1
+  real="$(cd -P "$1" 2>/dev/null && pwd -P)" || return 1
+  case "$real/" in "$DEVMODE_TARGET_REAL"/*) return 0 ;; esac
+  return 1
+}
+
+# escaping_link <path>: print the first link on the way from the project root
+# to <path> (the path itself included) that leads outside the project. 0 when
+# there is one, 1 when the path is safe to write.
+escaping_link() {
+  local rest cur part
+  case "$1" in
+    "$DEVMODE_TARGET"/*) rest="${1#"$DEVMODE_TARGET"/}" ;;
+    *) printf '%s\n' "$1"; return 0 ;;
+  esac
+  cur="$DEVMODE_TARGET"
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    if [ "$part" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
+    [ -n "$part" ] || continue
+    cur="$cur/$part"
+    if [ -L "$cur" ]; then
+      link_stays_inside "$cur" || { printf '%s\n' "$cur"; return 0; }
+    elif [ ! -e "$cur" ]; then
+      return 1
+    fi
+  done
+  return 1
+}
+
+# write_allowed <path>: 0 when devmode may write, replace or remove <path>.
+# Otherwise warn once per offending link and return 1: the caller skips.
+write_allowed() {
+  local link rel
+  link="$(escaping_link "$1")" || return 0
+  rel="${link#"$DEVMODE_TARGET"/}"
+  case "$ESCAPE_WARNED" in *" $rel "*) return 1 ;; esac
+  ESCAPE_WARNED="$ESCAPE_WARNED$rel "
+  printf '%s!%s skip %s: a symlink to a place outside the project; devmode never writes through it (nothing under it was changed)\n' \
+    $'\033[33m' $'\033[0m' "$rel"
+  return 1
+}
+
+# make_dirs <dir>...: mkdir -p, but never inside a link that leads outside.
+make_dirs() {
+  local dir
+  for dir in "$@"; do
+    write_allowed "$dir" && mkdir -p "$dir"
+  done
+  return 0
+}
 
 # validate_json_file <path>: 0 when the file is absent or valid JSON.
 validate_json_file() {

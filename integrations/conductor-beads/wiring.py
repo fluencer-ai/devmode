@@ -11,6 +11,7 @@ drift. Each command is one small, idempotent edit of one project file:
   codex-hooks PATH [--no-session]       wire the Codex adapter's events
   codex-config TEMPLATE PATH            merge the devmode keys into config.toml
   beads-off PATH                        set conductor/beads.json enabled:false
+  inside ROOT PATH                      exit 0 if PATH's real path is in ROOT
 
 Invalid JSON is never rewritten: the command prints the error and exits 1.
 """
@@ -137,6 +138,13 @@ def beads_off(path):
             "to true once `python3 .devmode/beads_doctor.py .` passes.")
         save_json(path, data)
         print("  ! conductor/beads.json set enabled:false so it matches reality")
+
+
+def inside(root, path):
+    """True when PATH, every link on it followed, stays within ROOT."""
+    root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
 
 
 # --- .codex/config.toml -------------------------------------------------------
@@ -288,6 +296,8 @@ def main(argv):
             codex_config(args[0], args[1])
         elif command == "beads-off" and len(args) == 1:
             beads_off(args[0])
+        elif command == "inside" and len(args) == 2:
+            return 0 if inside(args[0], args[1]) else 1
         else:
             sys.stderr.write("usage:\n" + USAGE + "\n")
             return 2
