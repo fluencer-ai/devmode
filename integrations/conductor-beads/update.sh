@@ -10,6 +10,9 @@
 # (scorecard/dashboard/goal_brief/beads_doctor/memory), the references, the conductor workflow
 # adapter + INTEGRATION.md + per-track templates, and CLAUDE.devmode.md /
 # AGENTS.devmode.md (only if present or needed as non-destructive pointers).
+# A managed skill or file that differs from what devmode would write is first
+# moved to .devmode/backups/<stamp>/ (leading dots as dot-, a .bak suffix, so no
+# host loads it); each backup path is printed.
 # Merges (never replaces): the devmode-owned keys in .codex/config.toml (your
 # own keys, tables and comments in that file are preserved).
 #
@@ -140,7 +143,8 @@ Refresh the devmode-MANAGED files in an existing project to the current base.
 
 Overwrites the devmode-owned set only (skills, role agents + orchestrator, Codex
 adapters, the /devmode command, the opted-in hooks, the .devmode scripts, the
-references, the conductor adapter + templates). Merges .codex/config.toml.
+references, the conductor adapter + templates). A managed copy that differs is
+first kept under .devmode/backups/<stamp>/. Merges .codex/config.toml.
 Never touches CLAUDE.md, UBIQUITOUS_LANGUAGE.md, conductor product/tracks/
 patterns, .devmode/scorecard.json, devmode-dashboard.html, or your code.
 USAGE
