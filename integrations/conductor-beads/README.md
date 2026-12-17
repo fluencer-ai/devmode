@@ -35,6 +35,7 @@ the shell.
 | `hooks/codex_hooks.py` | Codex adapter for the same gates: guardrails, verify-gate, phase-gate, and warm resume. It is wired into `.codex/hooks.json` when `--with-guardrails` is used. |
 | `install.sh` | Bootstrap: establishes the **devmode base** and mounts the **Conductor layer** in a real project. |
 | `update.sh` | Refreshes the devmode-managed files of an installed project to the current base, without touching what the project owns (what `/devmode update` runs). |
+| `wiring.py` + `common.sh` | The code `install.sh` and `update.sh` share: `wiring.py` makes the JSON and TOML edits (hook wiring in `.claude/settings.json` and `.codex/hooks.json`, the `.codex/config.toml` merge); `common.sh` holds the shell checks both scripts source. Run from the base, never copied into a project. |
 | `templates/CLAUDE.md` | The **project CLAUDE.md**: declares devmode as the base and Conductor as the layer. It is what makes devmode the foundation. |
 | `templates/AGENTS.md` + `templates/codex.config.toml` | Project adapters for Codex: durable instructions, the `devmode` launcher in `.agents/skills/`, agents in `.codex/agents/`, and hooks in `.codex/hooks.json`. |
 | `templates/workflow.md` | Task-cycle adapter (defers to devmode's skills): TDD + FCIS + gray boxes + testing principles (replaces the ">80% coverage" target). |
@@ -80,9 +81,13 @@ Flags:
 | `--with-conductor` | Clones Conductor-Beads and copies its slash commands + the `conductor`/`beads` skills. Skip it if they are already global. |
 | `--with-guardrails` | Installs the deterministic gates (gates-as-code) alongside the default memory hook and wires them into `.claude/settings.json` and `.codex/hooks.json`: **PreToolUse** guardrails (blocks dangerous ops) + **Stop** verify-gate (requires an end-to-end verification after a `docker build`, a `docker compose` run, a `.env` write or a project pattern) + **Stop** phase-gate (refreshes the dashboard and requires delegation to the orchestrator on a phase-driving `/devmode` turn) + **SessionStart** warm-resume (injects the last phase, score, and active track; on Claude it is the default anyway, and `--no-session-hook` keeps it off on both hosts). |
 | `--beads` / `--beads-stealth` | Runs `bd init` (normal / local-only). |
-| `--force` | Overwrites files written by this installer. |
+| `--force` | Replaces files written by this installer. Every existing file, folder or link whose content differs is first moved aside to `.devmode/backups/<UTC timestamp>/` (a leading dot becomes `dot-` and the name gains `.bak`, so `.claude/skills/tdd` is kept as `dot-claude/skills/tdd.bak`) and the backup path is printed: nothing of yours is deleted. No host loads a backup as a live skill, `CLAUDE.md` or `AGENTS.md`. Review them, then delete the folder. |
 
-The script is **idempotent**: it overwrites nothing without `--force`. If the
+The script is **idempotent**: it overwrites nothing without `--force`, and with it keeps a backup of what it replaces.
+Neither `install.sh` nor `update.sh` writes through a symlink that leads outside the
+project (say, a `.claude` linked to your own `~/.claude`): that path is skipped with a
+warning, and a `.devmode/` linked outside stops the run before anything is written.
+Links that stay inside the project work as usual. If the
 project already has a `CLAUDE.md`, the base is written to `CLAUDE.devmode.md` and
 the host file only receives the `@CLAUDE.devmode.md` pointer. If it already has
 an `AGENTS.md`, the Codex base is written to `AGENTS.devmode.md` and the host

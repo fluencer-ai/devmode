@@ -14,7 +14,8 @@
 #   MEMORY (beads):  optional `bd init`; .beads/memories.jsonl is always created
 #                    (the orchestrator's durable memory, see .devmode/memory.py)
 #
-# Idempotent: existing files are left alone unless you pass --force.
+# Idempotent: existing files are left alone unless you pass --force, and even
+# then nothing of yours is deleted: it is moved aside first (see --force).
 #
 # Usage:
 #   ./install.sh <project-dir> [options]
@@ -37,7 +38,11 @@
 #                        primed. Remembered across updates in .devmode/session-hook.
 #   --beads              Run `bd init` (commits .beads/ to the repo).
 #   --beads-stealth      Run `bd init --stealth` (.beads/ stays local/gitignored).
-#   --force              Overwrite existing files written by this installer.
+#   --force              Replace existing files written by this installer. Each
+#                        file, folder or link whose content differs is first
+#                        moved aside to .devmode/backups/<UTC timestamp>/ (renamed
+#                        dot-<name>, <name>.bak so it never loads), and every
+#                        backup path is printed. Review, then delete them.
 #   -h, --help           Show this help.
 #
 set -euo pipefail
@@ -45,6 +50,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATES_DIR="$SCRIPT_DIR/templates"
 DEVMODE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=common.sh
+. "$SCRIPT_DIR/common.sh"
 CONDUCTOR_BEADS_REPO="${CONDUCTOR_BEADS_REPO:-https://github.com/NguyenSiTrung/Conductor-Beads.git}"
 
 # --- pretty output -----------------------------------------------------------
@@ -82,6 +89,7 @@ done
 [ -n "$PROJECT_DIR" ] || { err "missing <project-dir>"; usage 1; }
 mkdir -p "$PROJECT_DIR"
 PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+set_target "$PROJECT_DIR"
 
 info "devmode base:   $DEVMODE_ROOT"
 info "project target: $PROJECT_DIR"
@@ -103,13 +111,43 @@ else
   warn "the deterministic gates will NOT be wired."
 fi
 
-# helper: copy a file only if absent (or --force)
+# --force never destroys user content silently: whatever it would replace is
+# moved aside first, under one UTC stamp per run, and each backup is printed.
+BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_COUNT=0
+# Backups live under .devmode/backups/<stamp>/, never next to the original.
+# Each leading dot becomes `dot-` and the last part gains `.bak`
+# (.claude/skills/tdd -> dot-claude/skills/tdd.bak, CLAUDE.md -> CLAUDE.md.bak),
+# so no host discovers a backed-up skill, CLAUDE.md or AGENTS.md as live.
+back_up() {
+  local path="$1" rel="${1#"$PROJECT_DIR"/}" n=1 name backup parent
+  name="$(printf '%s' "$rel" | sed -e 's#^\.#dot-#' -e 's#/\.#/dot-#g').bak"
+  backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$name"
+  while [ -e "$backup" ] || [ -L "$backup" ]; do
+    backup="$PROJECT_DIR/.devmode/backups/$BACKUP_STAMP/$name-$n"; n=$((n + 1))
+  done
+  parent="$(dirname "$backup")"
+  if ! write_allowed "$parent"; then
+    err "cannot keep a backup of $rel (.devmode/backups leads outside the project); stopping before replacing it"
+    exit 1
+  fi
+  mkdir -p "$parent"
+  mv -- "$path" "$backup"
+  BACKUP_COUNT=$((BACKUP_COUNT + 1))
+  warn "backed up ${path#"$PROJECT_DIR"/} -> ${backup#"$PROJECT_DIR"/}"
+}
+
+# helper: copy a file only if absent (or --force, after backing up what differs)
 copy_template() {
   local src="$1" dst="$2"
+  write_allowed "$dst" || return 0
   if [ -e "$dst" ] && [ "$FORCE" -eq 0 ]; then
     cmp -s "$src" "$dst" && mark_managed "${dst#"$PROJECT_DIR"/}"
-    warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to overwrite)${c_off}"
+    warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to replace; a backup is kept)${c_off}"
   else
+    if [ "$FORCE" -eq 1 ] && { [ -L "$dst" ] || { [ -e "$dst" ] && ! cmp -s "$src" "$dst"; }; }; then
+      back_up "$dst"
+    fi
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
     mark_managed "${dst#"$PROJECT_DIR"/}"
@@ -121,47 +159,25 @@ copy_template() {
 # --force was explicitly requested. Identical reruns stay quiet.
 copy_tree() {
   local src="$1" dst="$2"
+  write_allowed "$dst" || return 0
   if [ -e "$dst" ] || [ -L "$dst" ]; then
     if [ "$FORCE" -eq 0 ]; then
       if [ -d "$dst" ] && diff -qr "$src" "$dst" >/dev/null 2>&1; then
         mark_managed "${dst#"$PROJECT_DIR"/}/"
         return 0
       fi
-      warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to overwrite)${c_off}"
+      warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to replace; a backup is kept)${c_off}"
       return 0
     fi
-    rm -rf -- "$dst"
+    if [ -d "$dst" ] && [ ! -L "$dst" ] && diff -qr "$src" "$dst" >/dev/null 2>&1; then
+      rm -rf -- "$dst"
+    else
+      back_up "$dst"
+    fi
   fi
   mkdir -p "$(dirname "$dst")"
   cp -R "$src" "$dst"
   mark_managed "${dst#"$PROJECT_DIR"/}/"
-}
-
-validate_json_file() {
-  local path="$1"
-  [ -f "$path" ] || return 0
-  python3 - "$path" <<'PY'
-import json, sys
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as handle:
-        json.load(handle)
-except Exception as error:
-    print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-    raise SystemExit(1)
-PY
-}
-
-# A pointer is only non-destructive when its target is actually a devmode
-# adapter. Refuse an unrelated same-name file before creating the ownership
-# manifest or writing any project asset.
-adapter_target_is_safe() {
-  local adapter="$1" template="$2" marker="$3" rel="${1#"$PROJECT_DIR"/}"
-  [ ! -e "$adapter" ] && return 0
-  cmp -s "$template" "$adapter" && return 0
-  grep -Fq "$marker" "$adapter" 2>/dev/null && return 0
-  grep -Fqx "$rel" "$PROJECT_DIR/.devmode/managed-files" 2>/dev/null && return 0
-  return 1
 }
 
 # Claude Code and Codex discover repo skills from different roots. Keep one
@@ -173,6 +189,7 @@ link_codex_skill() {
   local target="../../.claude/skills/$skill_name"
 
   [ -d "$source" ] || return 0
+  write_allowed "$destination" || return 0
   if [ -L "$destination" ]; then
     if [ "$(readlink "$destination")" = "$target" ]; then
       mark_managed "${destination#"$PROJECT_DIR"/}"
@@ -182,10 +199,12 @@ link_codex_skill() {
       warn "skip (custom Codex skill link): ${destination#"$PROJECT_DIR"/}"
       return 0
     fi
-    rm -f -- "$destination"
+    back_up "$destination"
   elif [ -e "$destination" ]; then
-    if [ "$FORCE" -eq 1 ] || diff -qr "$source" "$destination" >/dev/null 2>&1; then
+    if diff -qr "$source" "$destination" >/dev/null 2>&1; then
       rm -rf -- "$destination"
+    elif [ "$FORCE" -eq 1 ]; then
+      back_up "$destination"
     else
       warn "skip (custom Codex skill): ${destination#"$PROJECT_DIR"/}"
       return 0
@@ -194,6 +213,15 @@ link_codex_skill() {
   ln -s "$target" "$destination"
   mark_managed "${destination#"$PROJECT_DIR"/}"
 }
+
+# devmode keeps its ownership manifest and install state in .devmode/. If that
+# folder (or the manifest) is a link that leads outside the project, refuse
+# before anything is written rather than record state somewhere else.
+if state_link="$(escaping_link "$PROJECT_DIR/.devmode/managed-files")"; then
+  err "refusing to install: ${state_link#"$PROJECT_DIR"/} is a symlink to a place outside the project"
+  err "  devmode never writes through such a link; replace it with a folder. No devmode files were written"
+  exit 1
+fi
 
 # Invalid hook JSON must fail before the installer writes any project asset.
 if [ "$GUARDRAILS" -eq 1 ] && [ "$HAVE_PY3" -eq 1 ]; then
@@ -211,7 +239,7 @@ if [ "$FORCE" -eq 0 ]; then
        "$PROJECT_DIR/CLAUDE.devmode.md" "$TEMPLATES_DIR/CLAUDE.md" \
        'This project uses **devmode as its base**'; then
     err "refusing to install: CLAUDE.devmode.md is project-owned and is not a devmode adapter"
-    err "  move/rename that file or re-run with --force to replace it; no devmode files were written"
+    err "  move/rename that file or re-run with --force to replace it (a backup is kept); no devmode files were written"
     exit 1
   fi
   if [ -e "$PROJECT_DIR/AGENTS.md" ] && \
@@ -220,7 +248,7 @@ if [ "$FORCE" -eq 0 ]; then
        "$PROJECT_DIR/AGENTS.devmode.md" "$TEMPLATES_DIR/AGENTS.md" \
        'This file is the Codex adapter for a devmode project.'; then
     err "refusing to install: AGENTS.devmode.md is project-owned and is not a devmode adapter"
-    err "  move/rename that file or re-run with --force to replace it; no devmode files were written"
+    err "  move/rename that file or re-run with --force to replace it (a backup is kept); no devmode files were written"
     exit 1
   fi
 fi
@@ -235,8 +263,10 @@ mark_managed() {
   local rel="$1"
   grep -Fqx "$rel" "$MANAGED_FILES" 2>/dev/null || printf '%s\n' "$rel" >> "$MANAGED_FILES"
 }
-printf 'skills=%s\n' "$WITH_SKILLS" > "$PROJECT_DIR/.devmode/install-profile"
-mark_managed ".devmode/install-profile"
+if write_allowed "$PROJECT_DIR/.devmode/install-profile"; then
+  printf 'skills=%s\n' "$WITH_SKILLS" > "$PROJECT_DIR/.devmode/install-profile"
+  mark_managed ".devmode/install-profile"
+fi
 
 # =============================================================================
 # 1. BASE: devmode (the foundation: how we think, design, and test)
@@ -254,6 +284,8 @@ if [ -e "$CLAUDE_DST" ] && [ "$FORCE" -eq 0 ]; then
     # pointer import. Composition over rewriting: your instructions stay the host.
     if grep -q "@CLAUDE.devmode.md" "$CLAUDE_DST" 2>/dev/null; then
       ok "project CLAUDE.md already imports @CLAUDE.devmode.md (left untouched)"
+    elif ! write_allowed "$CLAUDE_DST"; then
+      warn "no @CLAUDE.devmode.md pointer added: add it to your CLAUDE.md by hand"
     else
       printf '\n<!-- devmode: base process; project instructions above take precedence -->\n@CLAUDE.devmode.md\n' >> "$CLAUDE_DST"
       ok "kept your CLAUDE.md; appended one pointer line → @CLAUDE.devmode.md (non-destructive)"
@@ -271,11 +303,12 @@ if [ -e "$AGENTS_DST" ] && [ "$FORCE" -eq 0 ]; then
     ok "devmode-owned AGENTS.md already installed"
   else
     copy_template "$TEMPLATES_DIR/AGENTS.md" "$PROJECT_DIR/AGENTS.devmode.md"
-    if grep -q '<!-- devmode: Codex base process;' "$AGENTS_DST" 2>/dev/null; then
-      ok "project AGENTS.md already points at AGENTS.devmode.md (left untouched)"
-    else
-      printf '\n<!-- devmode: Codex base process; project instructions above take precedence -->\n## devmode for Codex\nBefore non-trivial Codex work, read `AGENTS.devmode.md`; it maps the devmode Claude Code setup to Codex without replacing this file.\n' >> "$AGENTS_DST"
+    if ! write_allowed "$AGENTS_DST"; then
+      warn "no Codex pointer added: tell your AGENTS.md to read AGENTS.devmode.md by hand"
+    elif append_agents_pointer "$AGENTS_DST"; then
       ok "kept your AGENTS.md; appended one Codex pointer -> AGENTS.devmode.md (non-destructive)"
+    else
+      ok "project AGENTS.md already points at AGENTS.devmode.md (left untouched)"
     fi
   fi
 else
@@ -283,7 +316,8 @@ else
 fi
 
 # 1a3. Project-local Codex config. This intentionally avoids personal settings
-# like model/provider/sandbox; existing user config is left alone unless --force.
+# like model/provider/sandbox; existing user config is left alone unless --force
+# (which moves it aside first).
 copy_template "$TEMPLATES_DIR/codex.config.toml" "$PROJECT_DIR/.codex/config.toml"
 
 # 1b. Ubiquitous language (a devmode artifact) lives at the repo root.
@@ -298,25 +332,28 @@ ok "installed devmode tooling → .devmode/"
 # The orchestrator's durable memory: append-only, always present with the layer.
 # Created by the base's own script (never a same-named file the project already
 # had), or by the shell when python3 is missing, owner-only either way.
-if [ "$HAVE_PY3" -eq 1 ]; then
+if ! write_allowed "$PROJECT_DIR/.beads/memories.jsonl"; then
+  warn "memory NOT created: .beads/memories.jsonl would be written outside the project"
+elif [ "$HAVE_PY3" -eq 1 ]; then
   python3 "$DEVMODE_ROOT/scripts/memory.py" init --root "$PROJECT_DIR" >/dev/null
+  ok "memory ready → .beads/memories.jsonl (global: ~/.devmode/memories.jsonl)"
 else
   mkdir -p "$PROJECT_DIR/.beads"
   (umask 077; : >> "$PROJECT_DIR/.beads/memories.jsonl")
+  ok "memory ready → .beads/memories.jsonl (global: ~/.devmode/memories.jsonl)"
 fi
-ok "memory ready → .beads/memories.jsonl (global: ~/.devmode/memories.jsonl)"
 # Codex skill mode survives updates: lean unless --codex-full was ever chosen.
 if [ "$CODEX_FULL" -eq 1 ]; then
-  printf 'full\n' > "$PROJECT_DIR/.devmode/codex-skills"
+  write_allowed "$PROJECT_DIR/.devmode/codex-skills" && printf 'full\n' > "$PROJECT_DIR/.devmode/codex-skills"
 elif grep -qx full "$PROJECT_DIR/.devmode/codex-skills" 2>/dev/null; then
   CODEX_FULL=1
 fi
 
 # 1c. devmode skills + agents + references (the base process itself).
 if [ "$WITH_SKILLS" -eq 1 ]; then
-  mkdir -p "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.claude/agents" \
-           "$PROJECT_DIR/.claude/devmode/references" "$PROJECT_DIR/.agents/skills" \
-           "$PROJECT_DIR/.codex/agents"
+  make_dirs "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.claude/agents" \
+            "$PROJECT_DIR/.claude/devmode/references" "$PROJECT_DIR/.agents/skills" \
+            "$PROJECT_DIR/.codex/agents"
   for skill_dir in "$DEVMODE_ROOT"/skills/*; do
     [ -d "$skill_dir" ] || continue
     copy_tree "$skill_dir" "$PROJECT_DIR/.claude/skills/$(basename "$skill_dir")"
@@ -362,7 +399,7 @@ fi
 # 2. LAYER: Conductor (organizes & persists the devmode flow)
 # =============================================================================
 step "Mounting the Conductor layer"
-mkdir -p "$PROJECT_DIR/conductor/tracks" "$PROJECT_DIR/conductor/archive"
+make_dirs "$PROJECT_DIR/conductor/tracks" "$PROJECT_DIR/conductor/archive"
 copy_template "$TEMPLATES_DIR/product.md"    "$PROJECT_DIR/conductor/product.md"
 copy_template "$TEMPLATES_DIR/tech-stack.md" "$PROJECT_DIR/conductor/tech-stack.md"
 copy_template "$TEMPLATES_DIR/workflow.md"   "$PROJECT_DIR/conductor/workflow.md"
@@ -378,7 +415,7 @@ copy_template "$TEMPLATES_DIR/track/decisions.md" "$PROJECT_DIR/conductor/.templ
 copy_template "$SCRIPT_DIR/INTEGRATION.md"   "$PROJECT_DIR/conductor/INTEGRATION.md"
 
 # The guided front door: /devmode command (incl. its `do` task-router mode) + the orchestrator agent
-mkdir -p "$PROJECT_DIR/.claude/agents" "$PROJECT_DIR/.claude/commands"
+make_dirs "$PROJECT_DIR/.claude/agents" "$PROJECT_DIR/.claude/commands"
 copy_template "$SCRIPT_DIR/agents/devmode-orchestrator.md" "$PROJECT_DIR/.claude/agents/devmode-orchestrator.md"
 copy_template "$SCRIPT_DIR/commands/devmode.md"            "$PROJECT_DIR/.claude/commands/devmode.md"
 copy_template "$DEVMODE_ROOT/.agents/skills/devmode/SKILL.md" \
@@ -394,7 +431,7 @@ if [ "$WITH_CONDUCTOR" -eq 1 ]; then
   step "Fetching Conductor-Beads commands + skills"
   tmp="$(mktemp -d)"
   if git clone --depth 1 "$CONDUCTOR_BEADS_REPO" "$tmp/cb" >/dev/null 2>&1; then
-    mkdir -p "$PROJECT_DIR/.claude/commands" "$PROJECT_DIR/.claude/skills"
+    make_dirs "$PROJECT_DIR/.claude/commands" "$PROJECT_DIR/.claude/skills"
     for command in "$tmp/cb"/.claude/commands/*; do
       [ -f "$command" ] || continue
       [ "$(basename "$command")" = "devmode.md" ] && continue
@@ -422,7 +459,7 @@ fi
 # remembered in .devmode/session-hook so updates keep it off, and it holds on the
 # --with-guardrails path too: the gates are opt-in, the opt-out is the person's.
 SESSION_HOOK_STATUS=""
-if [ "$NO_SESSION_HOOK" -eq 1 ]; then
+if [ "$NO_SESSION_HOOK" -eq 1 ] && write_allowed "$PROJECT_DIR/.devmode/session-hook"; then
   printf 'off\n' > "$PROJECT_DIR/.devmode/session-hook"
 fi
 SESSION_OFF=0
@@ -441,7 +478,7 @@ elif [ "$GUARDRAILS" -eq 1 ]; then
     err "refusing to wire hooks: fix the invalid JSON above; existing files were preserved"
     exit 1
   fi
-  mkdir -p "$PROJECT_DIR/.claude/hooks" "$PROJECT_DIR/.codex/hooks"
+  make_dirs "$PROJECT_DIR/.claude/hooks" "$PROJECT_DIR/.codex/hooks"
   copy_template "$SCRIPT_DIR/hooks/guardrails.py"      "$PROJECT_DIR/.claude/hooks/guardrails.py"
   copy_template "$SCRIPT_DIR/hooks/test_guardrails.py" "$PROJECT_DIR/.claude/hooks/test_guardrails.py"
   copy_template "$SCRIPT_DIR/hooks/verify_gate.py"     "$PROJECT_DIR/.claude/hooks/verify_gate.py"
@@ -456,48 +493,13 @@ elif [ "$GUARDRAILS" -eq 1 ]; then
   # Idempotently merge the PreToolUse guardrail + Stop verify/phase gates + the SessionStart warm-resume
   # (unless the memory hook is off) into settings.json
   WIRED=0
-  DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$PROJECT_DIR/.claude/settings.json" <<'PY' && WIRED=1 || WIRED=0
-import json, os, sys
-path = sys.argv[1]
-pre_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/guardrails.py"'
-stop_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/verify_gate.py"'
-phase_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/devmode_phase_gate.py"'
-session_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/session_resume.py"'
-data = {}
-if os.path.isfile(path):
-    try: data = json.load(open(path))
-    except Exception as error:
-        print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-        raise SystemExit(1)
-hooks = data.setdefault("hooks", {})
-pre = hooks.setdefault("PreToolUse", [])
-if not any(h.get("command") == pre_cmd for g in pre for h in g.get("hooks", [])):
-    pre.append({"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-                "hooks": [{"type": "command", "command": pre_cmd}]})
-stop = hooks.setdefault("Stop", [])
-for cmd in (stop_cmd, phase_cmd):
-    if not any(h.get("command") == cmd for g in stop for h in g.get("hooks", [])):
-        stop.append({"hooks": [{"type": "command", "command": cmd}]})
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    start = hooks.setdefault("SessionStart", [])
-    if not any(h.get("command") == session_cmd for g in start for h in g.get("hooks", [])):
-        start.append({"hooks": [{"type": "command", "command": session_cmd}]})
-json.dump(data, open(path, "w"), indent=2)
-PY
+  SESSION_FLAG=""
+  if [ "$SESSION_OFF" -eq 1 ]; then SESSION_FLAG="--no-session"; fi
+  if write_allowed "$PROJECT_DIR/.claude/settings.json"; then
+    python3 "$WIRING" claude-gates "$PROJECT_DIR/.claude/settings.json" $SESSION_FLAG && WIRED=1 || WIRED=0
+  fi
   # Prove the wiring landed instead of announcing gates that may not exist.
-  if [ "$WIRED" -eq 1 ] && DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$PROJECT_DIR/.claude/settings.json" <<'VERIFY'
-import json, os, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-h = d.get("hooks", {})
-found = {c.get("command", "") for ev in h.values() for g in ev for c in g.get("hooks", [])}
-need = ["guardrails.py", "verify_gate.py", "devmode_phase_gate.py"]
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    need.append("session_resume.py")
-sys.exit(0 if all(any(n in f for f in found) for n in need) else 1)
-VERIFY
+  if [ "$WIRED" -eq 1 ] && python3 "$WIRING" check-claude-gates "$PROJECT_DIR/.claude/settings.json" $SESSION_FLAG
   then
     if [ "$SESSION_OFF" -eq 1 ]; then
       ok "wired + verified in .claude/settings.json: PreToolUse guardrail, Stop verify/phase gates (SessionStart memory hook off: --no-session-hook)"
@@ -519,39 +521,9 @@ VERIFY
   fi
 
   CODEX_WIRED=0
-  DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$PROJECT_DIR/.codex/hooks.json" <<'PY' && CODEX_WIRED=1 || CODEX_WIRED=0
-import json, os, sys
-path = sys.argv[1]
-cmd = 'python3 "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.codex/hooks/codex_hooks.py"'
-data = {}
-if os.path.isfile(path):
-    try: data = json.load(open(path, encoding="utf-8"))
-    except Exception as error:
-        print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-        raise SystemExit(1)
-data.setdefault("description", "devmode Codex compatibility hooks.")
-hooks = data.setdefault("hooks", {})
-def ensure(event, matcher=None, **handler):
-    groups = hooks.setdefault(event, [])
-    for g in groups:
-        for h in g.get("hooks", []):
-            if h.get("command") == cmd:
-                if matcher is not None:
-                    g["matcher"] = matcher
-                h.update(handler)
-                return
-    group = {"hooks": [{"type": "command", "command": cmd, **handler}]}
-    if matcher is not None:
-        group["matcher"] = matcher
-    groups.append(group)
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    ensure("SessionStart", "startup|resume|clear|compact", statusMessage="Loading devmode resume context", additionalContextLimit=5000)
-ensure("UserPromptSubmit")
-ensure("PreToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit", statusMessage="Checking devmode guardrails")
-ensure("PostToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit|Agent|spawn_agent")
-ensure("Stop", None, timeout=30)
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
+  if write_allowed "$PROJECT_DIR/.codex/hooks.json"; then
+    python3 "$WIRING" codex-hooks "$PROJECT_DIR/.codex/hooks.json" $SESSION_FLAG && CODEX_WIRED=1 || CODEX_WIRED=0
+  fi
   if [ "$CODEX_WIRED" -eq 1 ]; then
     if [ "$SESSION_OFF" -eq 1 ]; then
       ok "wired Codex hooks in .codex/hooks.json: guardrails, verify/phase gates (SessionStart resume off)"
@@ -580,23 +552,17 @@ if [ "$GUARDRAILS" -eq 0 ]; then
   elif ! validate_json_file "$PROJECT_DIR/.claude/settings.json"; then
     warn "memory hook NOT wired: fix the invalid JSON above (the file was left as it is)"
     SESSION_HOOK_STATUS=" · memory hook: NOT wired"
+  elif ! write_allowed "$PROJECT_DIR/.claude/settings.json" || \
+       ! write_allowed "$PROJECT_DIR/.claude/hooks/session_resume.py"; then
+    warn "memory hook NOT wired: its files would be written outside the project"
+    SESSION_HOOK_STATUS=" · memory hook: NOT wired"
   else
     mkdir -p "$PROJECT_DIR/.claude/hooks"
     copy_template "$SCRIPT_DIR/hooks/session_resume.py" "$PROJECT_DIR/.claude/hooks/session_resume.py"
     if ! grep -q '^"""devmode session-resume:' "$PROJECT_DIR/.claude/hooks/session_resume.py"; then
       warn "memory hook NOT wired: .claude/hooks/session_resume.py is not devmode's (left as it is)"
       SESSION_HOOK_STATUS=" · memory hook: NOT wired"
-    elif python3 - "$PROJECT_DIR/.claude/settings.json" <<'PY'
-import json, os, sys
-path = sys.argv[1]
-cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/session_resume.py"'
-data = json.load(open(path, encoding="utf-8")) if os.path.isfile(path) else {}
-start = data.setdefault("hooks", {}).setdefault("SessionStart", [])
-if not any(h.get("command") == cmd for g in start for h in g.get("hooks", [])):
-    start.append({"hooks": [{"type": "command", "command": cmd}]})
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
-    then
+    elif python3 "$WIRING" session-hook "$PROJECT_DIR/.claude/settings.json"; then
       ok "wired SessionStart memory hook in .claude/settings.json (primes .beads/memories.jsonl each session)"
       SESSION_HOOK_STATUS=" · memory hook: on"
     else
@@ -630,22 +596,9 @@ if [ "$BEADS" -eq 1 ] || [ "$BEADS_STEALTH" -eq 1 ]; then
     else
       BEADS_LIVE=0
       # Make the state on disk honest, so nothing downstream trusts a dead layer.
-      python3 - "$PROJECT_DIR/conductor/beads.json" <<'PY' || true
-import json, sys, os
-p = sys.argv[1]
-if os.path.isfile(p):
-    try:
-        d = json.load(open(p, encoding="utf-8"))
-    except Exception:
-        sys.exit(0)
-    if d.get("enabled") is True:
-        d["enabled"] = False
-        d.setdefault("_devmode", {})["disabled_reason"] = (
-            "beads_doctor found the memory layer not live at install time; set back "
-            "to true once `python3 .devmode/beads_doctor.py .` passes.")
-        json.dump(d, open(p, "w", encoding="utf-8"), indent=2)
-        print("  ! conductor/beads.json set enabled:false so it matches reality")
-PY
+      if write_allowed "$PROJECT_DIR/conductor/beads.json"; then
+        python3 "$WIRING" beads-off "$PROJECT_DIR/conductor/beads.json" || true
+      fi
       warn "Continuing WITHOUT durable memory. Re-run the doctor after installing bd:"
       warn "  python3 .devmode/beads_doctor.py ."
     fi
@@ -659,7 +612,7 @@ fi
 # 4. VISUALIZATION: native dashboard (no server, no registration)
 # =============================================================================
 step "Generating the dashboard"
-if command -v python3 >/dev/null 2>&1; then
+if command -v python3 >/dev/null 2>&1 && write_allowed "$PROJECT_DIR/devmode-dashboard.html"; then
   ( cd "$PROJECT_DIR" && python3 .devmode/dashboard.py . >/dev/null 2>&1 ) \
     && ok "wrote devmode-dashboard.html (open it; no server/registration needed)" \
     || info "dashboard will generate on first scorecard run"
@@ -714,6 +667,10 @@ else
 fi
 
 step "Done: next steps"
+if [ "$BACKUP_COUNT" -gt 0 ]; then
+  warn "--force moved $BACKUP_COUNT of your file(s) aside to .devmode/backups/$BACKUP_STAMP/ (listed above)."
+  warn "  Review them, then delete that folder when you no longer need it."
+fi
 cat <<EOF
 BASE established (devmode) · LAYER mounted (Conductor)${BEADS_STATUS}${SESSION_HOOK_STATUS} ${GATES_STATUS}
 

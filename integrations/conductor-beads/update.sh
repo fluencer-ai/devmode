@@ -25,6 +25,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEVMODE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TPL="$SCRIPT_DIR/templates"
+# shellcheck source=common.sh
+. "$SCRIPT_DIR/common.sh"
 
 c_blue=$'\033[34m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'; c_red=$'\033[31m'; c_off=$'\033[0m'
 ok()   { printf "%s✓%s %s\n" "$c_green" "$c_off" "$*"; }
@@ -32,29 +34,15 @@ warn() { printf "%s!%s %s\n" "$c_yellow" "$c_off" "$*"; }
 err()  { printf "%s✗%s %s\n" "$c_red" "$c_off" "$*" >&2; }
 step() { printf "\n%s== %s ==%s\n" "$c_blue" "$*" "$c_off"; }
 
-validate_json_file() {
-  local path="$1"
-  [ -f "$path" ] || return 0
-  python3 - "$path" <<'PY'
-import json, sys
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as handle:
-        json.load(handle)
-except Exception as error:
-    print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-    raise SystemExit(1)
-PY
-}
-
 # .codex/config.toml has to be able to EVOLVE. Leaving any divergent file frozen
-# forever means a template fix never reaches a project. So devmode owns exactly
-# the keys the template declares (marked in-file by the `devmode-managed` line)
-# and preserves everything else: user keys, user tables, comments, ordering.
-# Without that marker the file is user-authored: devmode may add a key it is
-# missing, never rewrite a value, and does not claim ownership.
+# forever means a template fix never reaches a project. wiring.py codex-config
+# merges only the keys the template declares and keeps everything else. When the
+# file uses a TOML shape that merge cannot edit safely (inline tables, dotted
+# keys), does not parse, or Python has no tomllib (before 3.11), it is left as it
+# is, the warning says what to add by hand, and it is not recorded as managed.
 merge_codex_config() {
-  local src="$1" dst="$2" summary script
+  local src="$1" dst="$2" summary
+  write_allowed "$dst" || return 0
   if [ ! -e "$dst" ]; then
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
@@ -67,130 +55,12 @@ merge_codex_config() {
     ok ".codex/config.toml already current"
     return 0
   fi
-  # bash 3.2 (the macOS default) cannot parse a heredoc inside $(...), so the
-  # merger goes to a temp file first and is then run as an ordinary command.
-  script="$(mktemp "${TMPDIR:-/tmp}/devmode-codex-config.XXXXXX")"
-  cat >"$script" <<'PY'
-import re, sys
-
-MARKER = re.compile(r"^#\s*devmode-managed:\s*codex-config\s+v\d+")
-# Deliberately strict: a table header or key at column 0, so an indented line
-# inside a user's multi-line array can never be mistaken for either.
-TABLE = re.compile(r"^\[([^\[\]]+)\]\s*(?:#.*)?$")
-ARRAY_TABLE = re.compile(r"^\[\[([^\[\]]+)\]\]\s*(?:#.*)?$")
-KEY = re.compile(r"^([A-Za-z0-9_.\"'-]+)\s*=")
-
-
-def table_header(line, index):
-    array = ARRAY_TABLE.match(line)
-    if array:
-        # Each array element is its own opaque scope. Template-owned keys never
-        # live here, but recognizing the boundary prevents keys from leaking
-        # into the preceding/root table during the merge.
-        return "@array:%s:%s" % (index, array.group(1))
-    header = TABLE.match(line)
-    return header.group(1) if header else None
-
-
-def scan(lines):
-    """-> {(table, key): (index, line)}; first definition wins, as TOML does."""
-    table, found = "", {}
-    for index, line in enumerate(lines):
-        header = table_header(line, index)
-        if header is not None:
-            table = header
-            continue
-        key = KEY.match(line)
-        if key:
-            found.setdefault((table, key.group(1)), (index, line.rstrip()))
-    return found
-
-
-def insert_missing(lines, missing):
-    """Append each block at the end of its own table, creating the table if new."""
-    result, table = [], ""
-
-    def flush(name, before_header):
-        block = missing.pop(name, None)
-        if not block:
-            return
-        while result and not result[-1].strip():
-            result.pop()
-        result.extend(block)
-        if before_header:
-            result.append("")
-
-    for index, line in enumerate(lines):
-        header = table_header(line, index)
-        if header is not None:
-            flush(table, True)
-            table = header
-        result.append(line)
-    flush(table, False)
-    for name in list(missing):
-        block = missing.pop(name)
-        while result and not result[-1].strip():
-            result.pop()
-        result.append("")
-        if name:
-            result.append("[%s]" % name)
-        result.extend(block)
-    return result
-
-
-template = open(sys.argv[1], encoding="utf-8").read().splitlines()
-original = open(sys.argv[2], encoding="utf-8").read()
-out = original.splitlines()
-
-owned = any(MARKER.match(line) for line in out)
-wanted, present = scan(template), scan(out)
-refreshed, added, kept, missing = [], [], [], {}
-
-for (table, key), (_, template_line) in wanted.items():
-    label = "%s.%s" % (table, key) if table else key
-    if (table, key) not in present:
-        missing.setdefault(table, []).append(template_line)
-        added.append(label)
-        continue
-    index, current = present[(table, key)]
-    if current.strip() == template_line.strip():
-        continue
-    if owned:
-        out[index] = template_line
-        refreshed.append(label)
-    else:
-        kept.append(label)
-
-out = insert_missing(out, missing)
-
-marker = next((line for line in template if MARKER.match(line)), None)
-if marker and owned:
-    out = [marker if MARKER.match(line) else line for line in out]
-elif marker and not kept:
-    # Nothing diverged, so this is an unmodified older template: adopt it.
-    out.insert(0, marker)
-    owned = True
-
-text = "\n".join(out).rstrip("\n") + "\n"
-if text != original:
-    open(sys.argv[2], "w", encoding="utf-8").write(text)
-
-parts = []
-if refreshed:
-    parts.append("refreshed %s" % ", ".join(refreshed))
-if added:
-    parts.append("added %s" % ", ".join(added))
-if kept:
-    parts.append("kept your value for %s" % ", ".join(kept))
-print(("" if owned else "user-owned: ") + ("; ".join(parts) or "already current"))
-PY
-  if ! summary="$(python3 "$script" "$src" "$dst")"; then
-    rm -f "$script"
+  if ! summary="$(python3 "$WIRING" codex-config "$src" "$dst")"; then
     err ".codex/config.toml merge FAILED: file left untouched"
     return 1
   fi
-  rm -f "$script"
   case "$summary" in
+    refused:*)    warn ".codex/config.toml left untouched: ${summary#refused: }" ;;
     user-owned:*) warn ".codex/config.toml: ${summary#user-owned: } (no devmode marker)" ;;
     *)            mark_managed "${dst#"$P"/}"; ok ".codex/config.toml: $summary" ;;
   esac
@@ -203,6 +73,7 @@ replace_codex_skill_link() {
   local target="../../.claude/skills/$skill_name"
   local rel=".agents/skills/$skill_name"
 
+  write_allowed "$destination" || return 1
   if [ -L "$destination" ] && [ "$(readlink "$destination")" = "$target" ]; then
     mark_managed "$rel"
     return 0
@@ -240,11 +111,11 @@ drop_codex_skill_link() {
 
   if [ -L "$destination" ]; then
     if [ "$(readlink "$destination")" = "../../.claude/skills/$skill_name" ] && \
-       is_managed ".agents/skills/$skill_name"; then
+       is_managed ".agents/skills/$skill_name" && write_allowed "$P/.agents/skills"; then
       rm -f -- "$destination"
     fi
   elif [ -d "$destination" ]; then
-    case "$CODEX_DUPS" in *" $skill_name "*) rm -rf -- "$destination" ;; esac
+    case "$CODEX_DUPS" in *" $skill_name "*) write_allowed "$destination" && rm -rf -- "$destination" ;; esac
   fi
   return 0
 }
@@ -274,7 +145,15 @@ P="${1:-}"
 [ -n "$P" ] || { err "usage: update.sh <project-dir>  (see --help)"; exit 1; }
 [ -d "$P" ] || { err "no such directory: $P"; exit 1; }
 P="$(cd "$P" && pwd)"
+set_target "$P"
 [ -d "$P/.claude" ] || { err "$P has no .claude/, not a devmode project. Run install.sh first."; exit 1; }
+# The ownership manifest decides what update may touch. If .devmode/ (or the
+# manifest) is a link that leads outside the project, refuse before any write.
+if state_link="$(escaping_link "$P/.devmode/managed-files")"; then
+  err "refusing to update: ${state_link#"$P"/} is a symlink to a place outside the project"
+  err "  devmode never writes through such a link; replace it with a folder. No files changed"
+  exit 1
+fi
 
 if [ -e "$P/.codex/config.toml" ] && ! cmp -s "$TPL/codex.config.toml" "$P/.codex/config.toml"; then
   if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'pass' >/dev/null 2>&1; then
@@ -313,17 +192,7 @@ if { [ "$CLAUDE_DEVMODE_HOOKS" -eq 1 ] || [ "$CODEX_DEVMODE_HOOKS" -eq 1 ]; } &&
 fi
 
 # Do not create or preserve an instruction pointer to an unrelated same-name
-# file. Exact templates, recognizable devmode adapters, and already-managed
-# adapters are safe to refresh.
-adapter_target_is_safe() {
-  local adapter="$1" template="$2" marker="$3" rel="${1#"$P"/}"
-  [ ! -e "$adapter" ] && return 0
-  cmp -s "$template" "$adapter" && return 0
-  grep -Fq "$marker" "$adapter" 2>/dev/null && return 0
-  grep -Fqx "$rel" "$P/.devmode/managed-files" 2>/dev/null && return 0
-  return 1
-}
-
+# file (adapter_target_is_safe lives in common.sh).
 if [ -e "$P/AGENTS.md" ] && \
    ! grep -q '^# AGENTS.md -- Codex compatibility for devmode$' "$P/AGENTS.md" 2>/dev/null && \
    ! adapter_target_is_safe \
@@ -354,6 +223,7 @@ mark_managed() {
 }
 refresh_file() { # refresh_file <source> <destination>
   local src="$1" dst="$2" rel="${2#"$P"/}"
+  write_allowed "$dst" || return 1
   if is_managed "$rel" || [ ! -e "$dst" ] || cmp -s "$src" "$dst"; then
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
@@ -365,6 +235,7 @@ refresh_file() { # refresh_file <source> <destination>
 }
 refresh_tree() { # refresh_tree <source-dir> <destination-dir>
   local src="$1" dst="$2" rel="${2#"$P"/}/"
+  write_allowed "$dst" || return 1
   if is_managed "$rel" || { [ -d "$dst" ] && diff -qr "$src" "$dst" >/dev/null 2>&1; } || \
      { [ ! -e "$dst" ] && [ ! -L "$dst" ]; }; then
     rm -rf -- "$dst"
@@ -401,7 +272,7 @@ done
 
 # 1. skills: refresh only directories installed by devmode. Unrelated and
 # same-name project skills are left in place.
-mkdir -p "$P/.claude/skills"
+make_dirs "$P/.claude/skills"
 WITH_SKILLS=1
 if [ -f "$P/.devmode/install-profile" ] && grep -Fqx 'skills=0' "$P/.devmode/install-profile"; then
   WITH_SKILLS=0
@@ -425,7 +296,9 @@ for retired in architecture-boundaries divergent-ideation testing-principles con
                doc-contracts source-of-truth; do
   drop_codex_skill_link "$retired"
   [ -d "$P/.claude/skills/$retired" ] || continue
-  if is_managed ".claude/skills/$retired/"; then
+  if ! write_allowed "$P/.claude/skills/$retired"; then
+    continue
+  elif is_managed ".claude/skills/$retired/"; then
     rm -rf -- "$P/.claude/skills/$retired"
     ok "retired skill removed: $retired (fused into another skill in v2)"
   else
@@ -437,7 +310,7 @@ done
 # chose --codex-full keeps every link.
 CODEX_FULL=0
 grep -qx full "$P/.devmode/codex-skills" 2>/dev/null && CODEX_FULL=1
-mkdir -p "$P/.agents/skills"
+make_dirs "$P/.agents/skills"
 codex_targets=""
 if [ "$WITH_SKILLS" -eq 1 ]; then
   for skill_dir in "$DEVMODE_ROOT"/skills/*; do
@@ -456,7 +329,7 @@ for skill_name in $codex_targets; do
     drop_codex_skill_link "$skill_name"
   fi
 done
-mkdir -p "$P/.agents/skills/devmode"
+make_dirs "$P/.agents/skills/devmode"
 refresh_file "$DEVMODE_ROOT/.agents/skills/devmode/SKILL.md" "$P/.agents/skills/devmode/SKILL.md" || true
 refresh_file "$DEVMODE_ROOT/.agents/skills/devmode/agents/openai.yaml" \
   "$P/.agents/skills/devmode/agents/openai.yaml" || true
@@ -467,7 +340,7 @@ else
 fi
 
 # 2. agents (role agents) + the orchestrator
-mkdir -p "$P/.claude/agents" "$P/.agents" "$P/.codex/agents"
+make_dirs "$P/.claude/agents" "$P/.agents" "$P/.codex/agents"
 if [ "$WITH_SKILLS" -eq 1 ]; then
   for agent in "$DEVMODE_ROOT"/.agents/*.md; do
     [ -f "$agent" ] || continue
@@ -500,33 +373,34 @@ AGENTS_DST="$P/AGENTS.md"
 if [ -e "$AGENTS_DST" ]; then
   if grep -q '^# AGENTS.md -- Codex compatibility for devmode$' "$AGENTS_DST" 2>/dev/null; then
     refresh_file "$TPL/AGENTS.md" "$AGENTS_DST" || true
-    if [ -f "$P/AGENTS.devmode.md" ] && cmp -s "$P/AGENTS.devmode.md" "$TPL/AGENTS.md"; then
+    if [ -f "$P/AGENTS.devmode.md" ] && cmp -s "$P/AGENTS.devmode.md" "$TPL/AGENTS.md" && \
+       write_allowed "$P/AGENTS.devmode.md"; then
       rm -f -- "$P/AGENTS.devmode.md"
     fi
     ok "devmode-owned AGENTS.md refreshed in place"
   else
     refresh_file "$TPL/AGENTS.md" "$P/AGENTS.devmode.md" || true
-    if grep -q '<!-- devmode: Codex base process;' "$AGENTS_DST" 2>/dev/null; then
-      ok "AGENTS.devmode.md refreshed; AGENTS.md pointer already present"
-    else
-      printf '\n<!-- devmode: Codex base process; project instructions above take precedence -->\n## devmode for Codex\nBefore non-trivial Codex work, read `AGENTS.devmode.md`; it maps the devmode Claude Code setup to Codex without replacing this file.\n' >> "$AGENTS_DST"
+    if ! write_allowed "$AGENTS_DST"; then
+      warn "no Codex pointer added: tell your AGENTS.md to read AGENTS.devmode.md by hand"
+    elif append_agents_pointer "$AGENTS_DST"; then
       ok "kept AGENTS.md; appended one Codex pointer -> AGENTS.devmode.md"
+    else
+      ok "AGENTS.devmode.md refreshed; AGENTS.md pointer already present"
     fi
   fi
 else
-  refresh_file "$TPL/AGENTS.md" "$AGENTS_DST"
-  ok "AGENTS.md written for Codex"
+  refresh_file "$TPL/AGENTS.md" "$AGENTS_DST" && ok "AGENTS.md written for Codex"
 fi
 merge_codex_config "$TPL/codex.config.toml" "$P/.codex/config.toml"
 
 # 3. the /devmode command
-mkdir -p "$P/.claude/commands"
+make_dirs "$P/.claude/commands"
 refresh_file "$SCRIPT_DIR/commands/devmode.md" "$P/.claude/commands/devmode.md" || true
 ok "/devmode command refreshed"
 
 # 4. references
 if ls "$DEVMODE_ROOT"/references/*.md >/dev/null 2>&1; then
-  mkdir -p "$P/.claude/devmode/references"
+  make_dirs "$P/.claude/devmode/references"
   for reference in "$DEVMODE_ROOT"/references/*.md; do
     refresh_file "$reference" "$P/.claude/devmode/references/$(basename "$reference")" || true
   done
@@ -534,13 +408,13 @@ if ls "$DEVMODE_ROOT"/references/*.md >/dev/null 2>&1; then
 fi
 
 # 5. .devmode scripts, NEVER the data (scorecard.json / gates.json)
-mkdir -p "$P/.devmode"
+make_dirs "$P/.devmode"
 for script in scorecard.py dashboard.py goal_brief.py beads_doctor.py memory.py; do
   refresh_file "$DEVMODE_ROOT/scripts/$script" "$P/.devmode/$script" || true
 done
 ok "scorecard.py + dashboard.py + goal_brief.py + beads_doctor.py + memory.py refreshed (scorecard.json untouched)"
 # Memory is project data: created when missing, never rewritten.
-if [ -d "$P/conductor" ] && command -v python3 >/dev/null 2>&1; then
+if [ -d "$P/conductor" ] && command -v python3 >/dev/null 2>&1 && write_allowed "$P/.beads/memories.jsonl"; then
   python3 "$DEVMODE_ROOT/scripts/memory.py" init --root "$P" >/dev/null && ok "memory → .beads/memories.jsonl present (never rewritten)"
 fi
 
@@ -549,7 +423,8 @@ fi
 # install --no-session-hook leaves .devmode/session-hook = off: it holds with the
 # gates too, so neither the Claude nor the Codex SessionStart is (re)wired.
 SESSION_OFF=0
-if grep -qx off "$P/.devmode/session-hook" 2>/dev/null; then SESSION_OFF=1; fi
+SESSION_FLAG=""
+if grep -qx off "$P/.devmode/session-hook" 2>/dev/null; then SESSION_OFF=1; SESSION_FLAG="--no-session"; fi
 if [ "$CLAUDE_DEVMODE_HOOKS" -eq 1 ]; then
   CLAUDE_HOOK_FILES="guardrails test_guardrails verify_gate devmode_phase_gate"
   if [ "$SESSION_OFF" -eq 0 ]; then CLAUDE_HOOK_FILES="$CLAUDE_HOOK_FILES session_resume"; fi
@@ -563,35 +438,8 @@ if [ "$CLAUDE_DEVMODE_HOOKS" -eq 1 ]; then
   # current, so the gate looks installed, and never runs. A project set up
   # before devmode_phase_gate.py existed used to get the file and no wiring,
   # while the Codex side (below) wired all five of its events.
-  if [ -f "$P/.claude/settings.json" ]; then
-    DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$P/.claude/settings.json" <<'PY' && ok "Claude gates wired in settings.json (PreToolUse guardrail, Stop verify+phase, SessionStart resume unless off)" || err "FAILED to wire Claude gates in settings.json: they will NOT run; fix it by hand"
-import json, os, sys
-path = sys.argv[1]
-base = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/%s"'
-pre_cmd = base % "guardrails.py"
-stop_cmds = (base % "verify_gate.py", base % "devmode_phase_gate.py")
-session_cmd = base % "session_resume.py"
-try: data = json.load(open(path))
-except Exception as error:
-    print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-    raise SystemExit(1)
-hooks = data.setdefault("hooks", {})
-
-def wired(event, cmd):
-    return any(h.get("command") == cmd for g in hooks.get(event, []) for h in g.get("hooks", []))
-
-pre = hooks.setdefault("PreToolUse", [])
-if not wired("PreToolUse", pre_cmd):
-    pre.append({"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-                "hooks": [{"type": "command", "command": pre_cmd}]})
-stop = hooks.setdefault("Stop", [])
-for cmd in stop_cmds:
-    if not wired("Stop", cmd):
-        stop.append({"hooks": [{"type": "command", "command": cmd}]})
-if os.environ.get("DEVMODE_SESSION_OFF") != "1" and not wired("SessionStart", session_cmd):
-    hooks.setdefault("SessionStart", []).append({"hooks": [{"type": "command", "command": session_cmd}]})
-json.dump(data, open(path, "w"), indent=2)
-PY
+  if [ -f "$P/.claude/settings.json" ] && write_allowed "$P/.claude/settings.json"; then
+    python3 "$WIRING" claude-gates "$P/.claude/settings.json" $SESSION_FLAG && ok "Claude gates wired in settings.json (PreToolUse guardrail, Stop verify+phase, SessionStart resume unless off)" || err "FAILED to wire Claude gates in settings.json: they will NOT run; fix it by hand"
   fi
 fi
 
@@ -602,21 +450,14 @@ if [ "$CLAUDE_DEVMODE_HOOKS" -eq 0 ] && [ -d "$P/conductor" ] && command -v pyth
    ! grep -qx off "$P/.devmode/session-hook" 2>/dev/null; then
   if ! validate_json_file "$P/.claude/settings.json"; then
     warn "memory hook NOT wired: .claude/settings.json is invalid JSON (left as it is)"
+  elif ! write_allowed "$P/.claude/settings.json" || ! write_allowed "$P/.claude/hooks/session_resume.py"; then
+    warn "memory hook NOT wired: its files would be written outside the project"
   else
     mkdir -p "$P/.claude/hooks"
     if ! refresh_file "$SCRIPT_DIR/hooks/session_resume.py" "$P/.claude/hooks/session_resume.py"; then
       warn "memory hook NOT wired: .claude/hooks/session_resume.py is project-owned"
     else
-    python3 - "$P/.claude/settings.json" <<'PY' && ok "SessionStart memory hook wired in settings.json" || err "FAILED to wire the memory hook in settings.json; fix it by hand"
-import json, os, sys
-path = sys.argv[1]
-cmd = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/session_resume.py"'
-data = json.load(open(path, encoding="utf-8")) if os.path.isfile(path) else {}
-start = data.setdefault("hooks", {}).setdefault("SessionStart", [])
-if not any(h.get("command") == cmd for g in start for h in g.get("hooks", [])):
-    start.append({"hooks": [{"type": "command", "command": cmd}]})
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
+    python3 "$WIRING" session-hook "$P/.claude/settings.json" && ok "SessionStart memory hook wired in settings.json" || err "FAILED to wire the memory hook in settings.json; fix it by hand"
     fi
   fi
 fi
@@ -624,43 +465,13 @@ fi
 # 6b. Migrate an opted-in Claude gate installation to Codex, or refresh an
 # existing devmode Codex hook installation. Unrelated host hooks stay untouched.
 if [ "$CLAUDE_DEVMODE_HOOKS" -eq 1 ] || [ "$CODEX_DEVMODE_HOOKS" -eq 1 ]; then
-  mkdir -p "$P/.codex/hooks"
+  make_dirs "$P/.codex/hooks"
   for h in codex_hooks test_codex_hooks; do
     refresh_file "$SCRIPT_DIR/hooks/$h.py" "$P/.codex/hooks/$h.py" || true
   done
-  DEVMODE_SESSION_OFF="$SESSION_OFF" python3 - "$P/.codex/hooks.json" <<'PY' && ok "Codex hooks wired in .codex/hooks.json" || err "FAILED to wire Codex hooks"
-import json, os, sys
-path = sys.argv[1]
-cmd = 'python3 "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.codex/hooks/codex_hooks.py"'
-data = {}
-if os.path.isfile(path):
-    try: data = json.load(open(path, encoding="utf-8"))
-    except Exception as error:
-        print(f"invalid JSON in {path}: {error}", file=sys.stderr)
-        raise SystemExit(1)
-data.setdefault("description", "devmode Codex compatibility hooks.")
-hooks = data.setdefault("hooks", {})
-def ensure(event, matcher=None, **handler):
-    groups = hooks.setdefault(event, [])
-    for g in groups:
-        for h in g.get("hooks", []):
-            if h.get("command") == cmd:
-                if matcher is not None:
-                    g["matcher"] = matcher
-                h.update(handler)
-                return
-    group = {"hooks": [{"type": "command", "command": cmd, **handler}]}
-    if matcher is not None:
-        group["matcher"] = matcher
-    groups.append(group)
-if os.environ.get("DEVMODE_SESSION_OFF") != "1":
-    ensure("SessionStart", "startup|resume|clear|compact", statusMessage="Loading devmode resume context", additionalContextLimit=5000)
-ensure("UserPromptSubmit")
-ensure("PreToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit", statusMessage="Checking devmode guardrails")
-ensure("PostToolUse", "Bash|apply_patch|Edit|Write|MultiEdit|NotebookEdit|Agent|spawn_agent")
-ensure("Stop", None, timeout=30)
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
+  if write_allowed "$P/.codex/hooks.json"; then
+    python3 "$WIRING" codex-hooks "$P/.codex/hooks.json" $SESSION_FLAG && ok "Codex hooks wired in .codex/hooks.json" || err "FAILED to wire Codex hooks"
+  fi
   warn "Codex users must trust this project and review/trust hooks with /hooks before project hooks run."
 fi
 
