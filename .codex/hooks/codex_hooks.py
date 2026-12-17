@@ -57,7 +57,17 @@ FAILED_RESULT_RE = re.compile(
     r"|\b[1-9]\d*\s+failed\b|\bcommand failed\b",
     re.IGNORECASE,
 )
+# Codex has no interactive "ask": an ask becomes a deny that only the user can lift. The deny shows a short
+# id of the action; `DEVMODE-GUARDRAIL-OK <id>` in the USER's prompt (UserPromptSubmit), never in a command
+# or in the agent's text, approves that one action, once, until the next prompt. A bare token approves
+# nothing. The last PENDING_MAX denied actions stay pending. See _pre_tool_use and _user_prompt_submit.
 GUARDRAIL_OVERRIDE = "DEVMODE-GUARDRAIL-OK"
+GUARDRAIL_APPROVAL_RE = re.compile(re.escape(GUARDRAIL_OVERRIDE) + r"\s+([0-9a-f]{8})(?![0-9a-f])", re.IGNORECASE)
+PENDING_MAX = 8
+# The approval state lives in a folder the agent's own shell can write (same user), so touching it is
+# guard wiring: it needs the user, like an edit to the hook settings. A seat belt, not a hard boundary.
+STATE_DIR_ENV = "DEVMODE_CODEX_HOOK_STATE_DIR"
+STATE_MARK_RE = re.compile(r"devmode-codex-hooks|" + STATE_DIR_ENV, re.IGNORECASE)
 
 # The slash is optional: Codex Desktop resolves `/devmode`, but on CLI/IDE the
 # launcher skill is reached through the `/skills` picker, so the prompt can carry
@@ -187,7 +197,7 @@ def _state_path(data: dict[str, Any], root: str) -> str:
     """Where this session's gate state lives, or "" when that place is not safe.
     The shared temp dir is writable by every user on the machine, so the default
     dir is per user, private, and refused if someone else planted it."""
-    base = os.environ.get("DEVMODE_CODEX_HOOK_STATE_DIR")
+    base = os.environ.get(STATE_DIR_ENV)
     if not base:
         uid = os.getuid() if hasattr(os, "getuid") else "user"
         base = os.path.join(tempfile.gettempdir(), f"devmode-codex-hooks-{uid}")
@@ -305,15 +315,86 @@ def _is_root_target(arg: str) -> bool:
     return ("/" if arg.startswith("/") else "") + "/".join(parts) in _ROOT_TARGETS
 
 
+def _fallback_text(cmd: str) -> str:
+    """The raw text in lower case with escapes and quotes dropped, so `\\rm`, `"rm"` and
+    `bash -c "rm ..."` read as `rm`. A separator or `#` inside quotes is part of a word."""
+    text = re.sub(r"\\(?=\w)", "", cmd.lower())
+    text = re.sub(r"\"[^\"]*\"|'[^']*'", lambda q: re.sub(r"[;&|\n)`#]", "_", q.group(0)), text)
+    return text.replace('"', "").replace("'", "")
+
+
+# Words that run what follows them as a command (a shell runs its `-c` string, which _fallback_text opened).
+_FALLBACK_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate",
+                      "timeout", "sh", "bash", "zsh", "dash", "ksh", "eval", "su", "ssh", "watch", "stdbuf",
+                      "setsid", "ionice", "chrt", "flock", "unbuffer", "doas", "pkexec", "taskset", "numactl",
+                      "chroot", "runuser", "unshare", "nsenter", "firejail", "systemd-run", "strace", "ltrace",
+                      "valgrind", "torsocks", "proxychains", "proxychains4", "arch", "sandbox-exec", "parallel"}
+_FALLBACK_PREFIX = {"then", "do", "else", "if", "while", "until", "!", "{"}
+_FALLBACK_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}  # `find` runs the word after these
+
+
+def _fallback_runs_sudo_from(words: list[str], start: int) -> bool:
+    wrapped = False
+    for i in range(start, len(words)):
+        word = words[i]
+        name = os.path.basename(word)
+        if name == "sudo":
+            return True
+        if wrapped:
+            continue
+        if name in ("command", "builtin") and words[i + 1:i + 2] in (["-v"], ["-V"]):
+            return False
+        wrapped = name in _FALLBACK_WRAPPERS
+        if not (wrapped or re.match(r"^\w+=", word) or word in _FALLBACK_PREFIX):
+            return False
+    return False
+
+
+def _fallback_runs_sudo(cmd: str) -> bool:
+    """R01 for the fallback: sudo by any path in command position, anywhere after a word that runs its
+    arguments (`nice -n 5 /usr/bin/sudo`), or as the command after `find -exec`. Named as an operand
+    (`file /usr/bin/sudo`) it does not run."""
+    for seg in re.split(r"[;&|\n()`]+", _fallback_text(cmd)):
+        words = seg.split()
+        starts = [0] + [i + 1 for i, word in enumerate(words) if word in _FALLBACK_EXEC_FLAGS]
+        if any(_fallback_runs_sudo_from(words, start) for start in starts):
+            return True
+    return False
+
+
+# git options that take a value, lower case (`-C dir` reads as `-c dir`).
+_FALLBACK_GIT_VALUE_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+def _fallback_force_push(cmd: str) -> bool:
+    """R02 for the fallback: a force flag (`--force*`, a short cluster with `f`, `+refspec`) among the
+    arguments of `git ... push`, read in _fallback_text up to the end of that command, so `git -C dir push -f`
+    and `"git" push -f` count and `git push && tar -xzf a.tgz` does not. A second reading opens the quotes
+    with their separators live, so `bash -c "git push -f; echo ok"` ends the push at the `;` too."""
+    joined = cmd.replace("\\\n", " ")  # a line continuation does not end the command
+    opened = re.sub(r"\\(?=\w)", "", joined.lower()).replace('"', " ").replace("'", " ")
+    for text in (_fallback_text(joined), opened):
+        for m in re.finditer(r"(?:^|[\s;&|(`/])git(?=\s)", text):
+            words = re.split(r"[;&|\n)`]", text[m.end():], maxsplit=1)[0].split()
+            i = 0
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in _FALLBACK_GIT_VALUE_OPTS else 1
+            if i >= len(words) or words[i] != "push":
+                continue
+            for arg in words[i + 1:]:
+                if arg.startswith("#"):
+                    break
+                if arg.startswith("--force") or re.fullmatch(r"-[a-z]*f[a-z]*", arg) or (arg.startswith("+") and len(arg) > 1):
+                    return True
+    return False
+
+
 def _fallback_rm(cmd: str) -> tuple[str, str] | None:
     """R05 for the fallback: a recursive force delete in any flag spelling
-    (`-rf`, `-r -f`, `--recursive --force`). It scans the raw text in lower
-    case with quotes and escapes dropped, so `\\rm`, `"rm"`, `bash -c "rm ..."`,
-    a subshell and `$(...)` all count. Root targets are refused."""
-    text = re.sub(r"\\(?=\w)", "", cmd.lower())
-    # A separator or `#` inside quotes is part of a word, not the end of the command.
-    text = re.sub(r"\"[^\"]*\"|'[^']*'", lambda q: re.sub(r"[;&|\n)`#]", "_", q.group(0)), text)
-    text = text.replace('"', "").replace("'", "")
+    (`-rf`, `-r -f`, `--recursive --force`). It scans _fallback_text, so `\\rm`,
+    `"rm"`, `bash -c "rm ..."`, a subshell and `$(...)` all count. Root targets
+    are refused."""
+    text = _fallback_text(cmd)
     for m in re.finditer(r"(?:^|[\s;&|(`/])rm(?=\s)", text):
         rest = re.split(r"[;&|\n)`]", text[m.end():], maxsplit=1)[0]
         recursive = force = False
@@ -345,9 +426,9 @@ def _fallback_evaluate(tool_name: str, tool_input: dict[str, Any]) -> tuple[str,
     if tool_name == "Bash":
         cmd = _command_from_input(tool_input)
         low = cmd.lower()
-        if re.search(r"(^|\s|;|&&|\|)sudo\s", cmd):
+        if re.search(r"(^|[\s;&|(`])sudo\s", cmd) or _fallback_runs_sudo(cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
-        if "git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd):
+        if _fallback_force_push(cmd):
             return "deny", "R02: refuse force-push"
         if "--no-verify" in low or "--no-gpg-sign" in low:
             return "deny", "R03: refuse hook bypass"
@@ -391,7 +472,54 @@ def _load_claude_evaluate(root: str):
     return _fallback_evaluate
 
 
+def _state_dirs() -> list[str]:
+    """The custom approval state folder, as written and resolved, lower case; [] when unset."""
+    custom = os.environ.get(STATE_DIR_ENV) or ""
+    out: list[str] = []
+    try:
+        real = os.path.realpath(custom) if custom else ""
+    except (OSError, ValueError):
+        real = ""
+    for d in (custom, real):
+        d = d.rstrip("/\\").lower()
+        if len(d) > 1 and d not in out:
+            out.append(d)
+    return out
+
+
+def _touches_hook_state(tool_name: str, tool_input: dict[str, Any]) -> bool:
+    """True when the action names the approval state folder: a shell command that mentions it (read or
+    write), or a file tool or patch that writes into it. Judged here, whatever rules loaded."""
+    dirs = _state_dirs()
+    if tool_name == "Bash":
+        text = _command_from_input(tool_input)
+        return bool(STATE_MARK_RE.search(text)) or any(d in text.lower() for d in dirs)
+    if tool_name == "apply_patch":
+        paths = _paths_from_patch(_command_from_input(tool_input))
+    else:
+        paths = [str(tool_input.get(k) or "") for k in ("file_path", "path", "notebook_path")]
+    for path in filter(None, paths):
+        if STATE_MARK_RE.search(path):
+            return True
+        full = os.path.abspath(os.path.expanduser(path))
+        try:
+            real = os.path.realpath(full)
+        except (OSError, ValueError):  # a NUL in the path
+            real = full
+        for p in (full.lower(), real.lower()):
+            if any(p == d or p.startswith(d + os.sep) for d in dirs):
+                return True
+    return False
+
+
 def _evaluate_guardrail(root: str, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
+    decision, reason = _evaluate_rules(root, tool_name, tool_input)
+    if decision == "allow" and _touches_hook_state(tool_name, tool_input):
+        return "ask", "R08: touches the guardrail approval state (the hook's own wiring); confirm"
+    return decision, reason
+
+
+def _evaluate_rules(root: str, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
     evaluate = _load_claude_evaluate(root)
     if tool_name == "apply_patch":
         patch = _command_from_input(tool_input)
@@ -403,20 +531,43 @@ def _evaluate_guardrail(root: str, tool_name: str, tool_input: dict[str, Any]) -
     return evaluate(tool_name, tool_input)
 
 
-def _pre_tool_use(data: dict[str, Any], root: str) -> int:
+def _action_id(tool_name: str, tool_input: dict[str, Any]) -> str:
+    """The exact action a user approves: the tool and its whole input."""
+    blob = json.dumps([tool_name, tool_input], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _action_ids(value: Any) -> list[str]:
+    """A list of action ids from the state; anything else (an older state's single string) is []."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)]
+
+
+def _pre_tool_use(data: dict[str, Any], root: str, state_path: str) -> int:
     tool_name = str(data.get("tool_name") or "")
     tool_input = _tool_input(data)
     decision, reason = _evaluate_guardrail(root, tool_name, tool_input)
     if decision == "allow":
         return _allow()
     if decision == "ask":
-        blob = _tool_blob(tool_name, tool_input)
-        if GUARDRAIL_OVERRIDE in blob:
+        state = _load_state(state_path)
+        action = _action_id(tool_name, tool_input)
+        approved = _action_ids(state.get("approved"))
+        if action in approved:  # the user's own prompt named this exact action
+            approved.remove(action)
+            state["approved"] = approved
+            _save_state(state_path, state)
             return _allow()
+        pending = [a for a in _action_ids(state.get("pending")) if a != action] + [action]
+        state["pending"] = pending[-PENDING_MAX:]
+        _save_state(state_path, state)
+        short = action[:8]
         return _pretool_deny(
-            "devmode guardrail requires explicit confirmation before this action: "
-            f"{reason}. After the user confirms, rerun with "
-            f"`# {GUARDRAIL_OVERRIDE}` in the shell command."
+            "devmode guardrail requires the user's confirmation before this action: "
+            f"{reason}. Show the user this exact action and its id {short}, and ask. To approve it, the "
+            f"user sends a message containing {GUARDRAIL_OVERRIDE} {short}; then rerun the same action "
+            "unchanged. The token without this id, in a command, or in your own text approves nothing."
         )
     return _pretool_deny(f"devmode guardrail blocked this action: {reason}")
 
@@ -510,6 +661,18 @@ def _user_prompt_submit(data: dict[str, Any], state_path: str) -> int:
         "devmode_full": _is_full_devmode_prompt(prompt),
         "orchestrator_seen": False,
     }
+    # A guardrail approval lives for one prompt: `DEVMODE-GUARDRAIL-OK <id>` approves the one pending action
+    # with that id. An id that matches no pending action, or more than one, approves nothing.
+    state.pop("approved", None)
+    pending = _action_ids(state.get("pending"))
+    approved = []
+    for short in {m.group(1).lower() for m in GUARDRAIL_APPROVAL_RE.finditer(prompt)}:
+        hits = [a for a in pending if a.startswith(short)]
+        if len(hits) == 1:
+            approved.append(hits[0])
+    state["pending"] = [a for a in pending if a not in approved]
+    if approved:
+        state["approved"] = approved
     _trim_turns(state)
     _save_state(state_path, state)
     return _allow()
@@ -669,7 +832,7 @@ def main() -> int:
         if event == "UserPromptSubmit":
             return _user_prompt_submit(data, state_path)
         if event == "PreToolUse":
-            return _pre_tool_use(data, root)
+            return _pre_tool_use(data, root, state_path)
         if event == "PostToolUse":
             return _post_tool_use(data, state_path)
         if event == "Stop":

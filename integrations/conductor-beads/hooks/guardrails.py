@@ -41,7 +41,7 @@ _TEMP = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", "/.
 
 def secret_path(arg: str) -> bool:
     """A path whose contents are a secret: .env files, private keys, credential stores."""
-    a = arg.strip("'\"").lower()
+    a = re.sub(r"[\x00-\x1f\x7f]", "_", arg.strip("'\"").lower())  # `$'\cA.env'` names a `*.env` file too
     base = _os.path.basename(a.rstrip("/"))
     base = re.sub(r"(\.(bak|backup|old|orig|save|swp|tmp)|~)+$", "", base)  # a copy of a secret is a secret
     if re.fullmatch(r"\.env(rc)?([._-][\w.-]+)?", base):
@@ -187,7 +187,9 @@ def reads_secret(cmd: str) -> bool:
             continue
         if any(secret_path(a) for a in args if not a.startswith("-") or exe == "openssl"):
             return True
-    if re.search(r"<\s*\S*\.env\b(?!\.(example|sample|template))", _drop_heredocs(cmd, "")):
+    # `[^\s<]*` stops at the next `<`, so a long run of `<` stays linear; a match that crossed a `<` also
+    # matches from the last `<` it crossed.
+    if re.search(r"<\s*[^\s<]*\.env\b(?!\.(example|sample|template))", _drop_heredocs(cmd, "")):
         return True  # `while read l; do ...; done < .env`
     for start, end in _heredocs(cmd, code_only=True):  # `python3 - <<EOF ... open('.env') ... EOF`: the body runs
         if any(secret_path(s) for s in _QUOTED.findall(cmd[start:end])):
@@ -200,26 +202,59 @@ _QUOTED = re.compile(r"['\"`]([^'\"`\s]*(?:[./][^'\"`\s]*|id_[^'\"`\s]*))['\"`]"
 
 
 _ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
-_ANSI_C_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)
+_ANSI_C_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c\\\\|c.|.)", re.S)
+_ANSI_C_ESC_ZSH = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)  # `\c` is `c`
 _ANSI_C_CHAR = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
 
 
-def _ansi_c(cmd: str) -> str:
+def _ansi_c(cmd: str, zsh: bool = False) -> str:
     """`cmd` with each `$'...'` (ANSI-C quoting) written as the plain quoted word it spells: `$'\\x72m'` is
-    `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding."""
+    `rm`. Callers judge this reading IN ADDITION to the original, so a misread quote can only add a finding.
+    As in bash, `\\cX` is control-X (`\\c?` is DEL, `\\c\\\\` takes both backslashes, a final `\\c` stays as
+    written); zsh reads `\\cX` as `cX` (with zsh=True). A NUL ends the word: `$'.env\\c@'` names `.env`."""
     def char(m):
         e = m.group(1)
         if e[0] in "xuU":  # with no hex digit bash keeps `\x` as written
             return chr(min(int(e[1:], 16), 0x10FFFF)) if len(e) > 1 else "\\" + e
+        if e[0] == "c" and not zsh:
+            if len(e) == 1:
+                return "\\c"
+            return "\x7f" if e[1] == "?" else chr(ord(e[1].upper()[:1] or e[1]) & 31)
         return chr(int(e, 8)) if e[0] in "01234567" else _ANSI_C_CHAR.get(e, e)
-    return _ANSI_C.sub(lambda m: _shlex.quote(_ANSI_C_ESC.sub(char, m.group(1))), cmd)
+    esc = _ANSI_C_ESC_ZSH if zsh else _ANSI_C_ESC
+    return _ANSI_C.sub(lambda m: _shlex.quote(esc.sub(char, m.group(1)).split("\0", 1)[0]), cmd)
+
+
+def _readings(cmd: str):
+    """The command as written, then as bash and as zsh spell its `$'...'` words (each distinct one once)."""
+    out = [cmd]
+    for zsh in (False, True):
+        alt = _ansi_c(cmd, zsh)
+        if alt not in out:
+            out.append(alt)
+    return out
+
+
+_VAR = re.compile(r"\$\{?(\w+)\}?")
+_PATH_MAX = 4096
+
+
+def _expand(text: str, env: dict, fallback=None) -> str:
+    """`text` with each `$VAR`/`${VAR}` found in `env` (then in `fallback`) replaced. When the result would be
+    longer than any real path (PATH_MAX) `text` stays as written: `a=$a$a` repeated doubles the value, and
+    the guard must answer before the hook times out (a crash or MemoryError would fail open)."""
+    found = [(m, env.get(m.group(1), fallback.get(m.group(1)) if fallback is not None else None))
+             for m in _VAR.finditer(text)]
+    if sum(len(v) - len(m.group(0)) for m, v in found if v is not None) + len(text) > _PATH_MAX:
+        return text
+    return _VAR.sub(lambda m: env.get(m.group(1), fallback.get(m.group(1), m.group(0)) if fallback is not None
+                                      else m.group(0)), text)
 
 
 def _assignments(cmd: str) -> dict:
     env = {}
     for m in re.finditer(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)", cmd):
-        v = m.group(2).strip("'\"")
-        env[m.group(1)] = re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), x.group(0)), v)
+        env[m.group(1)] = _expand(m.group(2).strip("'\""), env)
     return env
 
 
@@ -285,8 +320,8 @@ def rm_recursive_force_targets(cmd: str):
     (-rf, -fr, -r -f, -R -f, --recursive --force). Two readings, both kept: the raw text split at shell
     operators (sees heredoc bodies, `xargs -0`, `timeout 5`), and the parsed simple commands (keeps a quoted
     operand with `(` or `;` whole). An operand list from either reading is judged."""
-    out, alt = [], _ansi_c(cmd)
-    for text in [cmd] + ([alt] if alt != cmd else []):  # `$'rm' -rf /` is an rm too
+    out = []
+    for text in _readings(cmd):  # `$'rm' -rf /` is an rm too
         for seg in _RM_SEGMENT.split(text):
             ops = _rm_operands(_split_quoted(seg))
             if ops is not None:
@@ -320,7 +355,7 @@ def deletes_outside_temp(cmd: str) -> bool:
         if not operands:
             return True
         for a in operands:
-            p = re.sub(r"\$\{?(\w+)\}?", lambda x: env.get(x.group(1), _os.environ.get(x.group(1), x.group(0))), a)
+            p = _expand(a, env, _os.environ)
             p = _os.path.expanduser(p)
             if "$" in p:
                 return True  # unknown variable: can't prove it is temp
@@ -331,33 +366,270 @@ def deletes_outside_temp(cmd: str) -> bool:
 # --- end R05/R06 v2
 
 
+# --- S3: judge the command a word names, not one spelling of it (`/usr/bin/sudo`, `"sudo"`, `git  push -uf`).
+_GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+def _reading_segments(text: str):
+    """Words of each simple command in one reading, as written (prefix words kept)."""
+    cur = []
+    for t in _words(text) + [";"]:
+        if t and set(t) <= _SEP:
+            if cur:
+                yield cur
+            cur = []
+        else:
+            cur.append(t)
+
+
+def _segments(cmd: str):
+    """Words of each simple command as written (prefix words kept), in the command and in its ANSI-C reading."""
+    for text in _readings(cmd):
+        yield from _reading_segments(text)
+
+
+def _name(tok: str) -> str:
+    return _os.path.basename(tok.strip("'\""))
+
+
+# Prefix words that run their arguments as a command; `command -v` and `builtin -v` only look it up.
+_WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate", "timeout",
+             "stdbuf", "setsid", "ionice", "chrt", "flock", "unbuffer", "doas", "pkexec", "taskset", "numactl",
+             "chroot", "runuser", "unshare", "nsenter", "firejail", "systemd-run", "strace", "ltrace", "valgrind",
+             "torsocks", "proxychains", "proxychains4", "arch", "sandbox-exec", "watch", "parallel"}
+# `find` runs the word after these as a command.
+_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
+
+
+def _runs_sudo_from(w, start: int) -> bool:
+    """True when the command that starts at w[start] runs sudo: as its program, behind a prefix, or anywhere
+    after a wrapper. `command -v` and `builtin -v` only look it up."""
+    wrapped = False
+    for i in range(start, len(w)):
+        t = w[i]
+        if _name(t) == "sudo":
+            return True
+        if wrapped:
+            continue
+        if _name(t) in ("command", "builtin") and w[i + 1:i + 2] in (["-v"], ["-V"]):
+            return False
+        wrapped = _name(t) in _WRAPPERS
+        if not (wrapped or re.match(r"^\w+=", t) or t in _PREFIX):
+            return False
+    return False
+
+
+def runs_sudo(cmd: str) -> bool:
+    """True when a simple command runs sudo, by any path: as its program, behind a prefix (`env A=1 sudo`),
+    anywhere after a wrapper that runs its arguments (`nice -n 5 /usr/bin/sudo`, `flock /tmp/l sudo`), as
+    the command after `find -exec`, or after a backtick. Named as an operand (`file /usr/bin/sudo`) it does
+    not run."""
+    for w in _segments(cmd):
+        if any(_name(part) == "sudo" for t in w for part in t.split("`")[1:]):
+            return True
+        starts = [0] + [i + 1 for i, t in enumerate(w) if t in _EXEC_FLAGS]
+        if any(_runs_sudo_from(w, start) for start in starts):
+            return True
+    return False
+
+
+def force_pushes(cmd: str) -> bool:
+    """True when a `git ... push` carries a force flag in any spelling: `--force*`, a short cluster with `f`
+    (`-f`, `-uf`, `-fu`), or a `+refspec`."""
+    for text in _readings(cmd):
+        for w in simple_commands(text):
+            if _name(w[0]) != "git":
+                continue
+            i = 1
+            while i < len(w) and w[i].startswith("-"):
+                i += 2 if w[i] in _GIT_VALUE_OPTS else 1
+            if i >= len(w) or w[i] != "push":
+                continue
+            for a in w[i + 1:]:
+                if a.startswith("--force") or re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", a) or (a.startswith("+") and len(a) > 1):
+                    return True
+    return False
+
+
+# --- S9: the guard's own wiring, and files a shell command writes.
+_WIRING_FILES = {"guardrails.py", "verify_gate.py", "devmode_phase_gate.py", "codex_hooks.py"}
+_WIRING_ENDS = ("/.claude/settings.json", "/.claude/settings.local.json", "/.codex/config.toml", "/.codex/hooks.json")
+
+
+def _norm(arg: str) -> str:
+    """`arg` as an absolute-looking lower-case path: `a/../.claude/x` is `/.claude/x`."""
+    return _os.path.normpath("/" + arg.strip("'\"").replace("\\", "/").lower())
+
+
+def wiring_path(arg: str) -> bool:
+    """The guard's own wiring: host settings that list the hooks, the hook folders, and the gate scripts.
+    Editing them is legitimate, so it asks rather than denies; a silent edit could switch the guard off."""
+    if not arg.strip("'\""):
+        return False
+    p = _norm(arg)
+    return p.endswith(_WIRING_ENDS) or "/.claude/hooks/" in p + "/" or "/.codex/hooks/" in p + "/" \
+        or p.rsplit("/", 1)[-1] in _WIRING_FILES
+
+
+def _drop_heredoc_bodies(text: str) -> str:
+    """`text` without heredoc bodies and their `<<WORD`, keeping the rest of each opening line
+    (`cat <<EOF > out` still writes `out`)."""
+    out, last = [], 0
+    for start, end in _heredocs(text):
+        nl = text.find("\n", start)
+        out += [text[last:start], _HEREDOC_OPEN.sub(" ", text[start:nl + 1], count=1)]
+        last = end
+    return "".join(out) + text[last:]
+
+
+def _is_redirect(tok: str) -> bool:
+    return bool(tok) and set(tok) <= set(">&|") and ">" in tok  # >, >>, >|, &>, &>>, >&
+
+
+def _segment_writes(w):
+    """(kind, path) for each file one simple command writes, as written."""
+    out = []
+    for i, t in enumerate(w[:-1]):
+        if _is_redirect(t) and not (t.endswith("&") and re.fullmatch(r"\d+|-", w[i + 1])):
+            out.append(("redirect", w[i + 1]))
+    j = 0
+    while j < len(w) and (re.match(r"^\w+=", w[j]) or w[j] in _PREFIX):
+        j += 1
+    if j >= len(w):
+        return out
+    exe, args = _name(w[j]), w[j + 1:]
+    cut = next((i for i, a in enumerate(args) if a and set(a) <= set("<>&|")), len(args))
+    args = args[:cut - 1] if cut < len(args) and cut and args[cut - 1].isdigit() else args[:cut]
+    ops = [a for a in args if not a.startswith("-")]
+    if exe == "tee":
+        out += [("redirect", a) for a in ops]
+    elif exe == "sed" and any(a.startswith("--in-place") or re.match(r"-[A-Za-z]*i", a) for a in args):
+        out += [("file", a) for a in ops]
+    elif exe in ("cp", "mv", "ln", "install", "rsync"):
+        tdir = next((a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")), None)
+        if "-t" in args and args.index("-t") + 1 < len(args):
+            tdir = args[args.index("-t") + 1]
+            ops = [a for a in ops if a != tdir]
+        dest, srcs = (tdir, ops) if tdir else (ops[-1], ops[:-1]) if len(ops) > 1 else (None, [])
+        if dest is None:
+            return out
+        out.append(("file", dest))
+        out += [("file", dest.rstrip("/") + "/" + _os.path.basename(src.rstrip("/"))) for src in srcs]
+        if exe == "mv":
+            out += [("remove", src) for src in srcs]
+    elif exe in ("rm", "unlink", "shred"):
+        out += [("remove", a) for a in ops]
+    elif exe == "truncate":
+        out += [("file", a) for a in ops]
+    elif exe == "dd":
+        out += [("file", a[3:]) for a in args if a.startswith("of=")]
+    return out
+
+
+def _cd_target(w):
+    """Where `cd X` / `pushd X` goes: X, "~" for a bare `cd`, "" for `cd -`; None when `w` is not a cd."""
+    j = 0
+    while j < len(w) and (re.match(r"^\w+=", w[j]) or w[j] in _PREFIX):
+        j += 1
+    if j >= len(w) or _name(w[j]) not in ("cd", "pushd"):
+        return None
+    ops = [a for a in w[j + 1:] if not a.startswith("-") or a == "-"]
+    return "~" if not ops else "" if ops[0] == "-" else ops[0]
+
+
+def bash_writes(cmd: str):
+    """(kind, path) for each file a shell command writes: "redirect" for `>`, `>>`, `&>` and `tee`; "file" for
+    `cp`/`mv`/`ln`/`install`/`rsync` destinations, `sed -i`, `dd of=` and `truncate`; "remove" for `rm`,
+    `unlink` and what `mv` takes away. A path that is only read is not listed. Next to each path as written,
+    the same path with `$VAR`/`${VAR}` set in this command resolved, and a relative one read from the last
+    `cd X` (or `pushd X`) before it, so `cd .claude && echo > settings.json` names `.claude/settings.json`
+    (a target with an unknown variable stays as written: `cd "$R/.claude"` names `$R/.claude/settings.json`)."""
+    text = _drop_heredoc_bodies(cmd)
+    out, seen = [], set()
+    env = None
+
+    def add(kind, path, cwd=""):
+        nonlocal env
+        paths = [path]
+        if "$" in path:
+            env = _assignments(text) if env is None else env
+            paths.append(_expand(path, env))
+        if cwd:
+            paths += [_os.path.normpath(cwd + "/" + p) for p in paths if not p.startswith(("/", "~", "$"))]
+        for p in paths:
+            if (kind, p) not in seen:
+                seen.add((kind, p))
+                out.append((kind, p))
+
+    try:
+        lx = _shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")  # the lexer _words uses
+        lx.whitespace, lx.whitespace_split = " \t\r", True
+        list(lx)
+    except ValueError:  # the word reader falls back to a rough split; read `x>.env` from the raw text too
+        for m in re.finditer(r">\|?[ \t]*['\"]?([^\s;&|()<>'\"`]+)", text):
+            add("redirect", m.group(1))
+    for reading in _readings(text):
+        cwd = ""
+        for w in _reading_segments(reading):
+            for kind, path in _segment_writes(w):
+                add(kind, path, cwd)
+            target = _cd_target(w)
+            if target is not None:
+                if "$" in target:
+                    env = _assignments(text) if env is None else env
+                    target = _expand(target, env)
+                if not target:
+                    cwd = ""  # `cd -`: the place is unknown
+                elif "$" in target or target.startswith(("/", "~")) or not cwd:
+                    cwd = target  # an unknown `$X/.claude` keeps its text, so the visible suffix still counts
+                    cwd = target
+                else:
+                    cwd = _os.path.normpath(cwd + "/" + target)
+                if len(cwd) > 4096:
+                    cwd = ""  # longer than any real path (PATH_MAX); keeps each join cheap
+    return out
+
+
+def _unwires(kind: str, path: str) -> bool:
+    return wiring_path(path) or (kind == "remove" and _norm(path).rsplit("/", 1)[-1] in (".claude", ".codex"))
+
+
 def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
     """Pure core: return (decision, reason). decision in {allow, ask, deny}. First match wins."""
     if tool_name == "Bash":
         cmd = str(tool_input.get("command") or "")
         low = cmd.lower()
-        if re.search(r"(^|\s|;|&&|\|)sudo\s", cmd):
+        if re.search(r"(^|[\s;&|(`])sudo\s", cmd) or runs_sudo(cmd):
             return "deny", "R01: refuse sudo / privilege escalation"
-        if "git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd):
+        if ("git push" in low and re.search(r"(--force(\b|=)|\s-f\b|\s\+\w)", cmd)) or force_pushes(cmd):
             return "deny", "R02: refuse force-push (rewrites shared history)"
         if "--no-verify" in low or "--no-gpg-sign" in low:
             return "deny", "R03: refuse --no-verify / hook bypass"
-        if re.search(r"git\s+reset\s+--hard", low) or re.search(r"git\s+clean\s+-\w*f", low) \
-           or re.search(r"git\s+(checkout|restore)\s+--?\s*\.", low):
-            return "ask", "R04: destructive git op; confirm before running"
+        writes = bash_writes(cmd)
+        for kind, path in writes:
+            if kind == "redirect" and secret_path(path):
+                return "deny", f"R07: refuse write to protected/secret path ({path.lower()})"
         targets = rm_recursive_force_targets(cmd)
         if any(is_root_target(t) for ts in targets for t in ts):
             return "deny", "R05: refuse rm -rf on / ~ or wildcard root"
+        if re.search(r"git\s+reset\s+--hard", low) or re.search(r"git\s+clean\s+-\w*f", low) \
+           or re.search(r"git\s+(checkout|restore)\s+--?\s*\.", low):
+            return "ask", "R04: destructive git op; confirm before running"
         if targets and deletes_outside_temp(cmd):
             return "ask", "R05: recursive force delete outside temp; confirm the scope"
-        alt = _ansi_c(cmd)
-        if reads_secret(cmd) or (alt != cmd and reads_secret(alt)):
+        if any(reads_secret(text) for text in _readings(cmd)):
             return "ask", "R06: reading a possible secret file; confirm"
+        if any(_unwires(kind, path) for kind, path in writes):
+            return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"
+        if any(secret_path(path) or "/.ssh/" in _norm(path) for _, path in writes):
+            return "ask", "R07: writes a possible secret file from the shell; confirm"
         return "allow", ""
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         path = str(tool_input.get("file_path") or tool_input.get("path") or "").lower()
         if ".git/" in path or "/.ssh/" in "/" + path or secret_path(path):
             return "deny", f"R07: refuse write to protected/secret path ({path})"
+        if wiring_path(path):
+            return "ask", "R08: changes the guard's own wiring (hook settings or gate scripts); confirm"
         return "allow", ""
     return "allow", ""
 

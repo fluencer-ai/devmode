@@ -76,6 +76,11 @@ class GuardrailTest(unittest.TestCase):
     def test_reset_hard_asks(self):
         self.assertEqual(bash("git reset --hard HEAD~1")[0], "ask")
 
+    def test_a_deny_wins_over_an_earlier_ask_in_the_same_command(self):
+        for cmd in ("git reset --hard; rm -rf /", "git clean -fd && rm -rf ~",
+                    "git checkout -- . ; rm -rf /"):
+            self.assertEqual(bash(cmd)[0], "deny", cmd)
+
     def test_rm_rf_scoped_asks(self):
         self.assertEqual(bash("rm -rf build/")[0], "ask")
 
@@ -199,6 +204,180 @@ class GuardrailTest(unittest.TestCase):
                     break
             else:
                 self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
+
+    # S3: the same command in another spelling gets the same decision
+    def test_sudo_is_refused_by_its_basename(self):
+        for cmd in ("/usr/bin/sudo rm x", "/usr/local/bin/sudo -n ls", "\\sudo ls", '"sudo" ls',
+                    "env A=1 /usr/bin/sudo ls", "ls && /usr/bin/sudo ls", "(/usr/bin/sudo ls)", "sudo\tls"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+        self.assertEqual(bash("ls /usr/bin/sudoedit-notes")[0], "allow")
+
+    def test_sudo_as_an_operand_is_not_run(self):
+        # A path to sudo that a read-only program only names is allowed; run, by any wrapper, it is refused.
+        for cmd in ("file /usr/bin/sudo && echo ok", "ls -l /usr/bin/sudo | head", "which sudo",
+                    "stat /usr/bin/sudo; echo done"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+        for cmd in ("/usr/bin/sudo rm x", "nice -n 5 /usr/bin/sudo ls", "timeout 5 /usr/bin/sudo ls",
+                    "time -p /usr/bin/sudo ls", "xargs -0 /usr/bin/sudo rm", "echo `/usr/bin/sudo ls`",
+                    "echo $(/usr/bin/sudo ls)", "(sudo ls)", "echo `sudo ls`", "env -i /usr/bin/sudo ls"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+
+    def test_sudo_by_path_behind_any_runner_is_refused(self):
+        # A program that runs the rest of its line as a command, and the command after `find -exec`.
+        for cmd in ("find . -exec /usr/bin/sudo rm {} \\;", "find . -execdir /usr/bin/sudo rm {} +",
+                    "find . -ok /usr/bin/sudo rm {} ;", "stdbuf -oL /usr/bin/sudo ls", "setsid /usr/bin/sudo id",
+                    "ionice -c3 /usr/bin/sudo id", "flock /tmp/l /usr/bin/sudo id", "chrt -f 1 /usr/bin/sudo id",
+                    "unbuffer /usr/bin/sudo id", "doas /usr/bin/sudo id", "pkexec /usr/bin/sudo id",
+                    "taskset -c 0 /usr/bin/sudo id"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+        for cmd in ("file /usr/bin/sudo", "find /usr/bin -name sudo", "find . -exec file /usr/bin/sudo ;"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    def test_force_push_is_refused_in_any_flag_spelling(self):
+        for cmd in ("git push -uf origin main", "git push -fu origin main", "git push -vf", "git push --force-with-lease",
+                    "git push --force-with-lease=main:abc origin main", "git push --force-if-includes origin main",
+                    "git  push  -f", "git\tpush\t-f", "git push origin +main", "git -C repo push -f",
+                    "/usr/bin/git push -uf origin main", '"git" push -f'):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+        for cmd in ("git push -u origin main", "git push origin main", "git push --follow-tags",
+                    "git push origin main && tar -xzf a.tgz", "git pull -f"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    # S9: the guard's own wiring asks (the user edits it on purpose); a shell write is judged like a Write
+    def test_writes_to_the_guards_wiring_ask(self):
+        for path in (".claude/settings.json", ".claude/settings.local.json", "/Users/me/.claude/settings.json",
+                     ".claude/hooks/guardrails.py", ".claude/hooks/notify.sh", ".codex/hooks/codex_hooks.py",
+                     ".codex/config.toml", ".codex/hooks.json", "integrations/conductor-beads/hooks/guardrails.py",
+                     "x/verify_gate.py", "devmode_phase_gate.py", "./a/../.claude/settings.json"):
+            for tool in ("Write", "Edit", "MultiEdit"):
+                self.assertEqual(evaluate(tool, {"file_path": path})[0], "ask", (tool, path))
+        for path in (".claude/agents/x.md", ".claude/commands/devmode.md", "docs/settings.json",
+                     "src/hooks/useThing.ts", "test_guardrails.py", ".claude/settings.json.example"):
+            self.assertEqual(write(path)[0], "allow", path)
+
+    def test_shell_writes_to_the_guards_wiring_ask(self):
+        for cmd in ("echo {} > .claude/settings.json", "cat x >> .claude/settings.local.json",
+                    "printf x >.claude/hooks/guardrails.py", "echo x>.claude/settings.json",
+                    'echo x > ".claude/settings.json"', "echo x &> .claude/settings.json", "echo x >| .codex/hooks.json",
+                    "echo x | tee .codex/config.toml", "echo x | tee -a ~/.claude/settings.json",
+                    "sed -i '' 's/a/b/' .claude/settings.json", "sed -i.bak s/a/b/ .codex/hooks/codex_hooks.py",
+                    "sed --in-place s/a/b/ x/verify_gate.py", "cp /tmp/s.json .claude/settings.json",
+                    "mv x.py .claude/hooks/guardrails.py", "cp evil.py .claude/hooks/", "cp settings.json .claude/",
+                    "cp -t .claude/hooks evil.py", "ln -sf /tmp/x .claude/hooks/verify_gate.py",
+                    "rm .claude/hooks/guardrails.py", "mv .claude/settings.json /tmp/old.json",
+                    "dd if=/tmp/x of=.codex/config.toml", "cat > ~/.claude/settings.json <<EOF\n{}\nEOF",
+                    "ls; echo x > .claude/settings.json", 'bash -c "echo x > .claude/settings.json"',
+                    "echo x 2>&1 > .codex/hooks.json"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for cmd in ("cat .claude/settings.json", "grep hooks .claude/settings.json", "echo x > out.txt",
+                    "ls 2>&1 > log.txt", "cp .claude/settings.json /tmp/backup.json", "sed -n 1p .claude/settings.json",
+                    'git commit -m "write > .claude/settings.json"', "python3 x.py > report.json",
+                    "cat <<EOF > notes.md\necho x > .claude/settings.json\nEOF", "ls >&2", "cp a.md .claude/agents/"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    def test_shell_writes_after_cd_or_through_a_variable_ask(self):
+        # A relative path is read from the last `cd` before it; `$f` set in the same command is resolved.
+        for cmd in ("cd .claude && echo {} > settings.json", "f=.claude/settings.json; echo x > $f",
+                    'f=.claude/settings.json; echo x > "${f}"', "cd .claude && jq . settings.json > t && mv t settings.json",
+                    "d=.claude; cd $d && cp /tmp/s.json settings.json", "pushd .codex && echo x > hooks.json",
+                    "cd ~/.claude; echo x | tee settings.local.json", "cd /tmp && cd ~/.ssh && echo k >> authorized_keys",
+                    "h=.claude/hooks; cp evil.py $h/guardrails.py", "cd .claude && rm -f settings.json",
+                    "cd $HOME/proj/.claude && echo > settings.json",
+                    'cd "$(git rev-parse --show-toplevel)/.claude" && echo {} > settings.json',
+                    "cd $X && cd .codex && echo x > hooks.json", "cd ${ROOT}/.claude/hooks && cp /tmp/e.py guardrails.py"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for cmd in ("cd src && echo x > settings.json", "cd .claude && echo x > agents/a.md",
+                    "cd .claude && cd .. && echo x > settings.json", "f=out.txt; echo x > $f",
+                    "cd .claude && cat settings.json", "cd .claude && git status > /tmp/s.txt",
+                    "cd $HOME/src && echo x > settings.json", "cd $X && echo x > out.txt"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    def test_long_run_of_cd_and_writes_is_judged_in_linear_time(self):
+        size = 50000
+        for unit in ("cd a; echo > x; ", "f=x; echo > $f; ", "pushd a/b && tee c; "):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * (size // 18))
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        bash(unit * (size // len(unit)))
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
+
+    def test_variables_that_double_are_judged_in_linear_time(self):
+        # `a=$a$a` doubles the value each time; past PATH_MAX the variable stays as written, so the command is
+        # still judged (R07 here) before the hook timeout, and a huge value can never fail the guard open.
+        double = "a=x; " + "a=$a$a; " * 40
+        for cmd, decision in ((double + "echo > $a; echo k > .env", "deny"), (double + "rm -rf $a", "ask"),
+                              (double + "cd $a && echo k > .env", "deny"), (double + "echo > $a$a$a$a", "allow")):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * 20)
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        result = bash(cmd)
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{cmd[-30:]!r} took over 1 s + 5x a plain command, three times")
+            self.assertEqual(result[0], decision, cmd[-30:])
+
+    def test_shell_redirection_into_a_secret_gets_the_write_decision(self):
+        env = "." + "env"
+        for cmd in (f"echo A=1 > {env}", f"echo A=1 >> config/{env}.local", "printf k > keys/server.pem",
+                    f"echo x | tee -a {env}", f"cat <<EOF > {env}\nA=1\nEOF", f"echo x &>{env}", f'echo x > "{env}"',
+                    f"echo x>{env}", f'bash -c "echo A=1 >> {env}"', f"echo $'A=1' > $'{env}'"):
+            self.assertEqual(bash(cmd)[0], "deny", repr(cmd))
+            self.assertEqual(bash(cmd)[0], write(env)[0])
+        for cmd in (f"mv /tmp/x {env}", f"cp {env}.example {env}", "echo k >> ~/.ssh/authorized_keys",
+                    "ssh-keyscan host >> ~/.ssh/known_hosts", f"sed -i s/a/b/ {env}"):
+            self.assertEqual(bash(cmd)[0], "ask", repr(cmd))
+        for cmd in (f"echo A=1 > {env}.example", f"cat {env}.example > /tmp/x"):
+            self.assertEqual(bash(cmd)[0], "allow", repr(cmd))
+
+    # The `< file` scan in R06 is linear too: a long run of `<` once backtracked quadratically.
+    def test_long_run_of_input_redirections_is_judged_in_linear_time(self):
+        size = 50000
+        for unit in ("<", "<a", "< <x"):
+            for _ in range(3):
+                start = time.perf_counter()
+                bash("echo hello world; " * (size // 18))
+                limit = 1.0 + 5 * (time.perf_counter() - start)
+                start = time.perf_counter()
+                try:
+                    with deadline(limit):
+                        bash(unit * (size // len(unit)))
+                except AssertionError:
+                    continue
+                if time.perf_counter() - start < limit:
+                    break
+            else:
+                self.fail(f"{unit!r} took over 1 s + 5x a plain command, three times")
+        env = "." + "env"
+        self.assertEqual(bash(f"while read l; do echo $l; done <<<{env}")[0], "ask")
+        self.assertEqual(bash(f"x <a<b{env}")[0], "ask")
+
+    def test_ansi_c_control_escapes_are_decoded_as_bash_does(self):
+        # `\cX` is control-X; a NUL (`\c@`, `\0`) ends the word, so `$'.env\c@'` names `.env`.
+        env = "." + "env"
+        for cmd in (f"cat $'{env}\\c@'", f"cat $'{env}\\0'", f"cat $'{env}\\c@x'", f"cat $'{env}\\x00'",
+                    f"cat $'\\cA{env}'", f"cat $'{env}r\\c'"):  # the last: zsh reads `\c` as `c`, naming `.envrc`
+            self.assertEqual(bash(cmd)[0], "ask", cmd)
+        for cmd in ("echo $'a\\cAb'", "echo $'\\c'", "echo $'\\c\\\\'", "echo $'\\c?'", f"echo $'{env}\\cJ'"):
+            self.assertEqual(bash(cmd)[0], "allow", cmd)
+        from guardrails import _ansi_c
+        self.assertEqual(_ansi_c("$'\\cA\\c?\\ca\\c[\\c\\\\x'"), "'\x01\x7f\x01\x1b\x1cx'")
+        self.assertEqual(_ansi_c("$'ab\\c'"), "'ab\\c'")
 
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
