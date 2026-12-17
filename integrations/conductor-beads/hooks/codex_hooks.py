@@ -62,6 +62,10 @@ FAILED_RESULT_RE = re.compile(
 # last denied action, once, until the next prompt. See _pre_tool_use and _user_prompt_submit.
 GUARDRAIL_OVERRIDE = "DEVMODE-GUARDRAIL-OK"
 GUARDRAIL_OVERRIDE_RE = re.compile(re.escape(GUARDRAIL_OVERRIDE), re.IGNORECASE)
+# The approval state lives in a folder the agent's own shell can write (same user), so touching it is
+# guard wiring: it needs the user, like an edit to the hook settings. A seat belt, not a hard boundary.
+STATE_DIR_ENV = "DEVMODE_CODEX_HOOK_STATE_DIR"
+STATE_MARK_RE = re.compile(r"devmode-codex-hooks|" + STATE_DIR_ENV, re.IGNORECASE)
 
 # The slash is optional: Codex Desktop resolves `/devmode`, but on CLI/IDE the
 # launcher skill is reached through the `/skills` picker, so the prompt can carry
@@ -191,7 +195,7 @@ def _state_path(data: dict[str, Any], root: str) -> str:
     """Where this session's gate state lives, or "" when that place is not safe.
     The shared temp dir is writable by every user on the machine, so the default
     dir is per user, private, and refused if someone else planted it."""
-    base = os.environ.get("DEVMODE_CODEX_HOOK_STATE_DIR")
+    base = os.environ.get(STATE_DIR_ENV)
     if not base:
         uid = os.getuid() if hasattr(os, "getuid") else "user"
         base = os.path.join(tempfile.gettempdir(), f"devmode-codex-hooks-{uid}")
@@ -395,7 +399,54 @@ def _load_claude_evaluate(root: str):
     return _fallback_evaluate
 
 
+def _state_dirs() -> list[str]:
+    """The custom approval state folder, as written and resolved, lower case; [] when unset."""
+    custom = os.environ.get(STATE_DIR_ENV) or ""
+    out: list[str] = []
+    try:
+        real = os.path.realpath(custom) if custom else ""
+    except (OSError, ValueError):
+        real = ""
+    for d in (custom, real):
+        d = d.rstrip("/\\").lower()
+        if len(d) > 1 and d not in out:
+            out.append(d)
+    return out
+
+
+def _touches_hook_state(tool_name: str, tool_input: dict[str, Any]) -> bool:
+    """True when the action names the approval state folder: a shell command that mentions it (read or
+    write), or a file tool or patch that writes into it. Judged here, whatever rules loaded."""
+    dirs = _state_dirs()
+    if tool_name == "Bash":
+        text = _command_from_input(tool_input)
+        return bool(STATE_MARK_RE.search(text)) or any(d in text.lower() for d in dirs)
+    if tool_name == "apply_patch":
+        paths = _paths_from_patch(_command_from_input(tool_input))
+    else:
+        paths = [str(tool_input.get(k) or "") for k in ("file_path", "path", "notebook_path")]
+    for path in filter(None, paths):
+        if STATE_MARK_RE.search(path):
+            return True
+        full = os.path.abspath(os.path.expanduser(path))
+        try:
+            real = os.path.realpath(full)
+        except (OSError, ValueError):  # a NUL in the path
+            real = full
+        for p in (full.lower(), real.lower()):
+            if any(p == d or p.startswith(d + os.sep) for d in dirs):
+                return True
+    return False
+
+
 def _evaluate_guardrail(root: str, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
+    decision, reason = _evaluate_rules(root, tool_name, tool_input)
+    if decision == "allow" and _touches_hook_state(tool_name, tool_input):
+        return "ask", "R08: touches the guardrail approval state (the hook's own wiring); confirm"
+    return decision, reason
+
+
+def _evaluate_rules(root: str, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
     evaluate = _load_claude_evaluate(root)
     if tool_name == "apply_patch":
         patch = _command_from_input(tool_input)

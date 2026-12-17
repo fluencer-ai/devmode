@@ -86,6 +86,9 @@ never a routine bypass:
   Only the user's own message containing that token approves it: once, for the
   last denied action, until their next message. Then re-run the action
   unchanged. The token in a command or in your own text approves nothing.
+  The approval state sits in a folder your shell can reach
+  (`devmode-codex-hooks`, `DEVMODE_CODEX_HOOK_STATE_DIR`): touching it needs
+  the user too. Same-user state is a seat belt, not a hard boundary.
 
 Rules that **deny** on both hosts (`sudo`, force-push, `--no-verify`, `rm -rf /`,
 writes to `.git/`, `.env*`, `.ssh/`, `*.pem`) have no override. Do not route

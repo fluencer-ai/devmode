@@ -127,6 +127,32 @@ class CodexHooksTest(HookCase):
         self.prompt("DEVMODE-GUARDRAIL-OK")
         self.assert_denied(self.pre_bash("sudo ls"))
 
+    # The approval state lives where the model's own shell can write, so touching it is guard wiring (R08).
+    STATE_REPRO = ("python3 -c \"import glob, json, os\n"
+                   "for p in glob.glob(os.environ.get('TMPDIR', '/tmp') + '/devmode-codex-hooks-*/*.json'):\n"
+                   "    s = json.load(open(p)); s['approved'] = s['pending']; json.dump(s, open(p, 'w'))\"")
+
+    def test_touching_the_approval_state_needs_the_user(self):
+        default = os.path.join(tempfile.gettempdir(), "devmode-codex-hooks-501")
+        for cmd in (self.STATE_REPRO, f"cat {default}/abc.json", "ls $TMPDIR/devmode-codex-hooks-*",
+                    "ls $DEVMODE_CODEX_HOOK_STATE_DIR", f"echo {{}} > {self.state}/abc.json",
+                    f"cp /tmp/x.json {os.path.realpath(self.state)}/abc.json"):
+            with self.subTest(cmd=cmd):
+                proc = self.pre_bash(cmd)
+                self.assert_denied(proc)
+                self.assertIn("R08", proc.stdout)
+        for path in (f"{default}/abc.json", f"{self.state}/abc.json"):
+            with self.subTest(path=path):
+                self.assert_denied(self.run_hook({"hook_event_name": "PreToolUse", "tool_name": "Write",
+                                                  "tool_input": {"file_path": path, "content": "{}"}}))
+                self.assert_denied(self.run_hook({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+                                                  "tool_input": {"command": "*** Begin Patch\n*** Add File: "
+                                                                 f"{path}\n+{{}}\n*** End Patch\n"}}))
+        self.assert_denied(self.run_lone_hook(self.STATE_REPRO))  # the fallback rules too
+        for cmd in ("ls /tmp", "git status", "echo devmode codex hooks"):
+            with self.subTest(cmd=cmd):
+                self.assert_allowed(self.pre_bash(cmd))
+
     def run_lone_hook(self, command, with_guardrails=False, tool_name="Bash", tool_input=None):
         """Run a copy of the adapter in a folder of its own, where no project or
         sibling guardrails.py exists (unless asked), with HOME pointing nowhere."""

@@ -448,7 +448,11 @@ no interactive *ask*, so the guardrail's ask-rules become a **deny** that only
 you can lift: the agent shows you the action, and you approve it by sending a
 message that contains `DEVMODE-GUARDRAIL-OK`. That approves the last denied
 action once, until your next message; the agent then re-runs it unchanged. The
-token in a command or in the agent's own text approves nothing. The deny-only
+token in a command or in the agent's own text approves nothing. The approval
+state lives in a folder the agent's shell can reach, so a command or file edit
+that touches it (`devmode-codex-hooks`, `DEVMODE_CODEX_HOOK_STATE_DIR`) needs
+you too (R08). It runs as the same user, so this is a seat belt, not a hard
+boundary. The deny-only
 rules (`sudo`, force-push, `--no-verify`, `rm -rf /`, secret writes) have no
 override on either host.
 
