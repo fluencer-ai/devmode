@@ -519,6 +519,23 @@ class CodexConfigShapeTests(InstallerCase):
         self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
         self.assertIn("no devmode marker", proc.stdout + proc.stderr)
 
+    def test_a_user_config_stays_theirs_on_every_later_update(self) -> None:
+        path = self.install_with_config('model = "o3"\n')
+        self.update()
+
+        proc = self.update()
+
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("devmode-managed", text)
+        self.assertNotIn(".codex/config.toml", self.read(".devmode/managed-files").splitlines())
+        self.assertIn("no devmode marker", proc.stdout + proc.stderr)
+        path.write_text(text.replace("max_concurrent_threads_per_session = 8",
+                                     "max_concurrent_threads_per_session = 2"), encoding="utf-8")
+
+        self.update()
+
+        self.assertIn("max_concurrent_threads_per_session = 2", path.read_text(encoding="utf-8"))
+
     def test_inline_table_is_left_untouched(self) -> None:
         text = "project_doc_max_bytes = 1024\nfeatures = { hooks = false }\n"
         path = self.install_with_config(text)

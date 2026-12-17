@@ -57,8 +57,10 @@ Not yet tagged. Newest first.
   link it replaces is first moved to `.devmode/backups/<UTC timestamp>/`, renamed
   (`dot-claude/skills/tdd.bak`) so no host loads it as live, and
   every backup path is printed. Files that already match are left alone.
-- **Codex config:** `update.sh` no longer claims a `.codex/config.toml` that has
-  none of devmode's keys; it adds the missing keys and leaves the file yours.
+- **Codex config:** `update.sh` no longer claims a `.codex/config.toml` that
+  holds a key of your own; it adds the missing devmode keys and leaves the file
+  yours on this and every later update. Only a file with nothing but devmode's
+  keys, all at the template's values (an older template), is adopted.
 - **Symlinks:** install and update never write through a link that leads
   outside the project; that path is skipped with a warning. A `.devmode/`
   linked outside stops the run before anything is written.
