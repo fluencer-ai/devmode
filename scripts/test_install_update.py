@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -257,6 +258,73 @@ class SharedWiringTests(InstallerCase):
             self.assertEqual(1, proc.returncode, command)
             self.assertIn("invalid JSON", proc.stderr, command)
         self.assertEqual("{ not json\n", settings.read_text(encoding="utf-8"))
+
+
+STAMP = r"\d{8}T\d{6}Z"
+
+
+class ForceBackupTests(InstallerCase):
+    """--force replaces devmode's files but never destroys the user's copy."""
+
+    def backups(self, relative: str) -> list[Path]:
+        path = self.project / relative
+        return sorted(path.parent.glob(path.name + ".devmode-bak-*"))
+
+    def test_force_moves_every_user_file_aside_before_replacing_it(self) -> None:
+        self.write("CLAUDE.md", "my claude rules\n")
+        self.write("AGENTS.md", "my codex rules\n")
+        self.write(".claude/skills/tdd/SKILL.md", "my tdd skill\n")
+        self.write(".claude/skills/tdd/notes.md", "my notes\n")
+        self.write(".codex/config.toml", 'model = "mine"\n')
+
+        proc = self.install("--force")
+
+        for relative, content in (
+            ("CLAUDE.md", "my claude rules\n"),
+            ("AGENTS.md", "my codex rules\n"),
+            (".codex/config.toml", 'model = "mine"\n'),
+        ):
+            backups = self.backups(relative)
+            self.assertEqual(1, len(backups), relative)
+            self.assertRegex(backups[0].name, re.escape(Path(relative).name) + r"\.devmode-bak-" + STAMP + "$")
+            self.assertEqual(content, backups[0].read_text(encoding="utf-8"))
+            self.assertIn(str(backups[0].relative_to(self.project)), proc.stdout)
+            self.assertNotEqual(content, self.read(relative), f"--force did not replace {relative}")
+
+        skill_backups = self.backups(".claude/skills/tdd")
+        self.assertEqual(1, len(skill_backups))
+        self.assertEqual("my tdd skill\n", (skill_backups[0] / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual("my notes\n", (skill_backups[0] / "notes.md").read_text(encoding="utf-8"))
+        self.assertIn(str(skill_backups[0].relative_to(self.project)), proc.stdout)
+        self.assertEqual(
+            (ROOT / "skills/tdd/SKILL.md").read_text(encoding="utf-8"), self.read(".claude/skills/tdd/SKILL.md")
+        )
+        self.assertFalse((self.project / ".claude/skills/tdd/notes.md").exists())
+
+    def test_force_rerun_backs_up_nothing_that_already_matches(self) -> None:
+        self.install()
+        self.install("--force")
+        found = [p for p in self.project.rglob("*") if ".devmode-bak-" in p.name]
+        self.assertEqual([], found)
+
+    def test_force_keeps_a_custom_codex_skill_link(self) -> None:
+        self.install("--codex-full")
+        link = self.project / ".agents/skills/tdd"
+        link.unlink()
+        link.symlink_to("../../.claude/skills/grill-me")
+
+        proc = self.install("--codex-full", "--force")
+
+        self.assertEqual(Path("../../.claude/skills/tdd"), Path(os.readlink(link)))
+        backups = self.backups(".agents/skills/tdd")
+        self.assertEqual(1, len(backups))
+        self.assertTrue(backups[0].is_symlink())
+        self.assertEqual(Path("../../.claude/skills/grill-me"), Path(os.readlink(backups[0])))
+        self.assertIn(str(backups[0].relative_to(self.project)), proc.stdout)
+
+    def test_help_says_force_keeps_a_backup(self) -> None:
+        help_text = self.run_script(INSTALL, "--help").stdout
+        self.assertIn(".devmode-bak-", help_text)
 
 
 if __name__ == "__main__":

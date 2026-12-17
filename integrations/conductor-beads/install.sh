@@ -14,7 +14,8 @@
 #   MEMORY (beads):  optional `bd init`; .beads/memories.jsonl is always created
 #                    (the orchestrator's durable memory, see .devmode/memory.py)
 #
-# Idempotent: existing files are left alone unless you pass --force.
+# Idempotent: existing files are left alone unless you pass --force, and even
+# then nothing of yours is deleted: it is moved aside first (see --force).
 #
 # Usage:
 #   ./install.sh <project-dir> [options]
@@ -37,7 +38,10 @@
 #                        primed. Remembered across updates in .devmode/session-hook.
 #   --beads              Run `bd init` (commits .beads/ to the repo).
 #   --beads-stealth      Run `bd init --stealth` (.beads/ stays local/gitignored).
-#   --force              Overwrite existing files written by this installer.
+#   --force              Replace existing files written by this installer. Each
+#                        file, folder or link whose content differs is first
+#                        moved aside to <path>.devmode-bak-<UTC timestamp>, and
+#                        every backup path is printed. Review, then delete them.
 #   -h, --help           Show this help.
 #
 set -euo pipefail
@@ -106,13 +110,30 @@ else
   warn "the deterministic gates will NOT be wired."
 fi
 
-# helper: copy a file only if absent (or --force)
+# --force never destroys user content silently: whatever it would replace is
+# moved aside first, under one UTC stamp per run, and each backup is printed.
+BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_COUNT=0
+back_up() {
+  local path="$1" backup="$1.devmode-bak-$BACKUP_STAMP" n=1
+  while [ -e "$backup" ] || [ -L "$backup" ]; do
+    backup="$path.devmode-bak-$BACKUP_STAMP-$n"; n=$((n + 1))
+  done
+  mv -- "$path" "$backup"
+  BACKUP_COUNT=$((BACKUP_COUNT + 1))
+  warn "backed up ${path#"$PROJECT_DIR"/} -> ${backup#"$PROJECT_DIR"/}"
+}
+
+# helper: copy a file only if absent (or --force, after backing up what differs)
 copy_template() {
   local src="$1" dst="$2"
   if [ -e "$dst" ] && [ "$FORCE" -eq 0 ]; then
     cmp -s "$src" "$dst" && mark_managed "${dst#"$PROJECT_DIR"/}"
-    warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to overwrite)${c_off}"
+    warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to replace; a backup is kept)${c_off}"
   else
+    if [ "$FORCE" -eq 1 ] && { [ -L "$dst" ] || { [ -e "$dst" ] && ! cmp -s "$src" "$dst"; }; }; then
+      back_up "$dst"
+    fi
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
     mark_managed "${dst#"$PROJECT_DIR"/}"
@@ -130,10 +151,14 @@ copy_tree() {
         mark_managed "${dst#"$PROJECT_DIR"/}/"
         return 0
       fi
-      warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to overwrite)${c_off}"
+      warn "skip (exists): ${dst#"$PROJECT_DIR"/}  ${c_dim}(use --force to replace; a backup is kept)${c_off}"
       return 0
     fi
-    rm -rf -- "$dst"
+    if [ -d "$dst" ] && [ ! -L "$dst" ] && diff -qr "$src" "$dst" >/dev/null 2>&1; then
+      rm -rf -- "$dst"
+    else
+      back_up "$dst"
+    fi
   fi
   mkdir -p "$(dirname "$dst")"
   cp -R "$src" "$dst"
@@ -158,10 +183,12 @@ link_codex_skill() {
       warn "skip (custom Codex skill link): ${destination#"$PROJECT_DIR"/}"
       return 0
     fi
-    rm -f -- "$destination"
+    back_up "$destination"
   elif [ -e "$destination" ]; then
-    if [ "$FORCE" -eq 1 ] || diff -qr "$source" "$destination" >/dev/null 2>&1; then
+    if diff -qr "$source" "$destination" >/dev/null 2>&1; then
       rm -rf -- "$destination"
+    elif [ "$FORCE" -eq 1 ]; then
+      back_up "$destination"
     else
       warn "skip (custom Codex skill): ${destination#"$PROJECT_DIR"/}"
       return 0
@@ -187,7 +214,7 @@ if [ "$FORCE" -eq 0 ]; then
        "$PROJECT_DIR/CLAUDE.devmode.md" "$TEMPLATES_DIR/CLAUDE.md" \
        'This project uses **devmode as its base**'; then
     err "refusing to install: CLAUDE.devmode.md is project-owned and is not a devmode adapter"
-    err "  move/rename that file or re-run with --force to replace it; no devmode files were written"
+    err "  move/rename that file or re-run with --force to replace it (a backup is kept); no devmode files were written"
     exit 1
   fi
   if [ -e "$PROJECT_DIR/AGENTS.md" ] && \
@@ -196,7 +223,7 @@ if [ "$FORCE" -eq 0 ]; then
        "$PROJECT_DIR/AGENTS.devmode.md" "$TEMPLATES_DIR/AGENTS.md" \
        'This file is the Codex adapter for a devmode project.'; then
     err "refusing to install: AGENTS.devmode.md is project-owned and is not a devmode adapter"
-    err "  move/rename that file or re-run with --force to replace it; no devmode files were written"
+    err "  move/rename that file or re-run with --force to replace it (a backup is kept); no devmode files were written"
     exit 1
   fi
 fi
@@ -258,7 +285,8 @@ else
 fi
 
 # 1a3. Project-local Codex config. This intentionally avoids personal settings
-# like model/provider/sandbox; existing user config is left alone unless --force.
+# like model/provider/sandbox; existing user config is left alone unless --force
+# (which moves it aside first).
 copy_template "$TEMPLATES_DIR/codex.config.toml" "$PROJECT_DIR/.codex/config.toml"
 
 # 1b. Ubiquitous language (a devmode artifact) lives at the repo root.
@@ -595,6 +623,10 @@ else
 fi
 
 step "Done: next steps"
+if [ "$BACKUP_COUNT" -gt 0 ]; then
+  warn "--force moved $BACKUP_COUNT of your file(s) aside as *.devmode-bak-$BACKUP_STAMP (listed above)."
+  warn "  Review them, then delete them: a backup folder under .claude/skills or .agents/skills still loads as a skill."
+fi
 cat <<EOF
 BASE established (devmode) · LAYER mounted (Conductor)${BEADS_STATUS}${SESSION_HOOK_STATUS} ${GATES_STATUS}
 

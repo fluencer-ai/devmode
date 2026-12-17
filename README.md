@@ -180,7 +180,8 @@ Flags: `--no-skills` (rely on a global install; updates preserve this profile) �
 upstream Conductor commands) · `--beads` / `--beads-stealth` (persistent task
 memory, committed or local) · `--with-guardrails` · `--no-session-hook` (skip the
 default SessionStart memory hook, kept off across updates) · `--force`. Idempotent:
-existing files are left alone unless you pass `--force`.
+existing files are left alone unless you pass `--force`, which moves each one it
+replaces aside to `<path>.devmode-bak-<UTC timestamp>` first and prints the path.
 
 ### C. Guided mode: `/devmode` / `devmode` skill (the front door)
 
