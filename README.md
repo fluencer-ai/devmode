@@ -5,7 +5,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Skills](https://img.shields.io/badge/skills-32-blue.svg)
-![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)
+![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)
 ![Agents](https://img.shields.io/badge/agents-8-blue.svg)
 ![Hosts](https://img.shields.io/badge/hosts-Claude_Code_%2B_Codex-blue.svg)
 ![Dependencies](https://img.shields.io/badge/runtime_deps-none-lightgrey.svg)
@@ -493,7 +493,7 @@ devmode/
 ├── ATTRIBUTION.md               # per-artifact third-party credits
 ├── LICENSE                      # MIT
 ├── CHANGELOG.md                 # what changed, release by release
-├── VERSION                      # the pack version setup and update report
+├── VERSION                      # the pack version
 ├── setup                        # global install into ~/.devmode and the host folders
 ├── skills/                      # 32 skills (each: SKILL.md + sibling .md files + optional assets/)
 ├── .agents/                     # 8 subagent definitions + Codex repo-skill exposure
