@@ -170,6 +170,8 @@ class GuardrailTest(unittest.TestCase):
             f"python3 - <<'EOF'\nimport os\nprint(f\"{{os.path.exists('{env}')}}\")\nEOF",
             f"python3 - <<'EOF'\nprint('config/{env}', Path(p).read_text())\nEOF",
             f"python3 - <<'EOF'\nSKIP = set()\nSKIP.add('{env}')\nprint(SKIP)\nEOF",
+            f"python3 - <<'EOF'\ndef f():\n    \"\"\"Never print '{env}'.\"\"\"\nprint(f())\nEOF",
+            f"python3 - <<'EOF'\ns = open(p).read()\nswap(\"\"\"keys live in '{env}' (`{env}`)\"\"\", 'x')\nEOF",
             f"wc -l {env}", f"ls -la {env}", f"cat {env}.example", f"source {env}.example", ". venv/bin/activate",
             "cat src/token.ts", "cat docs/chave-de-leitura.md", "grep -rn x src/tokens", "node -e \"h['token-type']\"",
         ):
@@ -205,10 +207,15 @@ class GuardrailTest(unittest.TestCase):
             py.format(f"print(f\"{{open('{env}').read()}}\")"),
             py.format(f"print(f'{{open('{env}').read()}}')"),  # Python 3.12 accepts the same quote inside
             f"node - <<'EOF'\nconst fs = require('fs'); console.log(`${{fs.readFileSync('{env}', 'utf8')}}`)\nEOF",
+            py.format(f'print(f"""{{open(\'{env}\').read()}}""")'),
+            py.format(f'print(f"""say "hi" {{open(\'{env}\').read()}}""")'),
+            py.format(f"print(f\'\'\'{{open('{env}').read()}}\'\'\')"),
+            py.format(f'x = """\na\n""" + open(\'{env}\').read() + """\nb\n"""'),
             py.format(f"import tarfile\nt = tarfile.open('a.tgz', 'w:gz'); t.add('{env}')"),
             py.format(f"import os\nfor f in os.listdir('.'):\n    if f.endswith('{env}'):\n        print(open(f).read())"),
             "cat ~/.config/app/chave-principal", "cat token-prod.txt", "cat token", "cp token-prod.txt /tmp/x",
-            "cp -t /tmp token-prod.txt", "sort -o out.txt token-prod.txt", "cat token-prod.txt > out.txt",
+            "cp -t /tmp token-prod.txt", "cp -rt /tmp token-prod.txt", "cp -t/tmp token-prod.txt",
+            "sort -o out.txt token-prod.txt", "cat token-prod.txt > out.txt",
         ):
             with self.subTest(cmd=cmd):
                 d = bash(cmd)
@@ -225,7 +232,7 @@ class GuardrailTest(unittest.TestCase):
     def test_long_code_full_of_quotes_and_calls_is_judged_in_linear_time(self):
         env = "." + "env"
         for unit in (f"print('{env}')\n", f"'{env}',", "a(", "\\'", "'", "x" * 9 + " ", f"p='{env}';", f"w.write('{env}')\n",
-                     f"f\"{{open('a')}}{{'{env}'}}\"\n", "f'{", "print((", "`${"):
+                     f"f\"{{open('a')}}{{'{env}'}}\"\n", "f'{", "print((", "`${", "f\"\"\"{", "\"\"\"a\'\'\'b"):
             body = unit * (200_000 // len(unit))
             with self.subTest(unit=unit), deadline(15):
                 bash(f"python3 - <<'EOF'\n{body}\nEOF")

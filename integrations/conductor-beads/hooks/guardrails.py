@@ -212,7 +212,7 @@ def _is_output(exe: str, args, i: int) -> bool:
     """Whether args[i] is where this command writes: after `>` or sort's `-o`, a file of tee, the target of a copy."""
     before = args[i - 1] if i else ""
     if exe in ("cp", "scp"):
-        return i > 0 and i == len(args) - 1 and not any(a == "-t" or a.startswith("--target-directory") for a in args)
+        return i > 0 and i == len(args) - 1 and not any(re.match(r"-[A-Za-z]*t|--target-directory", a) for a in args)
     return before.startswith(">") or exe == "tee" and before != "<" or exe == "sort" and before in ("-o", "--output")
 
 
@@ -229,8 +229,10 @@ def _program_reads_secret(name: str, code: str, depth: int = 0) -> bool:
 _QUOTED = re.compile(r"['\"`]([^'\"`\s]*(?:[./][^'\"`\s]*|id_[^'\"`\s]*))['\"`]")
 
 
-# Python and JavaScript, read as tokens: an escape, a word, a one-line string, or one character.
-_CODE_TOKEN = re.compile(r"\\.|[\w.$]+|(['\"`])((?:(?!\1)[^\\\n]|\\.)*)\1|\n|\S")
+# Python and JavaScript, read as tokens: an escape, a word, a one-line string (in triple quotes or not), a triple quote
+# that opens or closes a longer one, or one character.
+_CODE_TOKEN = re.compile(r"\\.|[\w.$]+|(\"{3}|'{3})((?:(?!\1)[^\\\n]|\\.)*)\1|\"{3}|'{3}"
+                         r"|(['\"`])((?:(?!\3)[^\\\n]|\\.)*)\3|\n|\S")
 _KEYWORDS = {"in", "not", "and", "or", "if", "elif", "while", "for", "return", "assert", "await", "typeof"}
 _PATH_CALLS = {"expanduser", "expandvars", "join", "abspath", "realpath", "normpath", "resolve", "Path", "PurePath", "str",
                "fspath", "String"}  # they only build a path; the call around them, or what follows, says what it is for
@@ -267,12 +269,14 @@ def code_reads_secret(code: str) -> bool:
 def _secret_use(code: str, depth: int = 0) -> str:
     """The strongest use of a secret path in `code`: 'read', 'stored', or '' when it is at most mentioned."""
     calls = []  # the open calls, each [name, line, past its first argument, mentions a secret path in this argument]
-    line, word, word_end, stored = 0, "", -1, False
+    line, word, word_end, stored, in_text = 0, "", -1, False, False  # in_text: inside a triple quote of many lines
     archives = re.search(r"zipfile|tarfile", code, re.I) is not None
     for m in _CODE_TOKEN.finditer(code):
-        tok, body = m.group(0), m.group(2)
+        tok, body = m.group(0), m.group(2) if m.group(1) else m.group(4)
         if tok == "\n":
             line += 1
+        elif tok in ('"""', "'''"):
+            in_text = not in_text
         elif tok == "(":
             called = word if code[word_end:m.start()].strip() == "" and word_end >= 0 else ""
             if called[:1] == "." and called[1:] in _PATH_READS and any(c[3] for c in calls[-8:]):
@@ -292,7 +296,7 @@ def _secret_use(code: str, depth: int = 0) -> str:
             if use == "read":
                 return "read"
             stored = stored or use == "stored"
-        elif depth < 3 and (tok[0] == "`" and "${" in body or
+        elif depth < 3 and (m.group(1) and in_text or tok[0] == "`" and "${" in body or
                             word_end == m.start() and re.fullmatch(r"[rR]?[fF][rR]?", word) and "{" in body):
             inner = body.replace("{{", "").replace("}}", "")  # f"{open('.env').read()}": the braces hold code
             if inner.count("{") > inner.count("}"):  # f'{open('.env')}' (Python 3.12): this token ends too early
