@@ -190,7 +190,8 @@ def reads_secret(cmd: str, depth: int = 0) -> bool:
             continue
         if exe in ("scp", "rsync", "ssh", "sftp"):  # -i key / -F config only authenticate; they never print the file
             args = [a for i, a in enumerate(args) if not (a in ("-i", "-F", "-o", "-e") or (i and args[i - 1] in ("-i", "-F", "-o", "-e")))]
-        if any(_read_path(a) for a in args if not a.startswith("-") or exe == "openssl"):
+        if any(secret_path(a) or _read_path(a) and not _is_output(exe, args, i)
+               for i, a in enumerate(args) if not a.startswith("-") or exe == "openssl"):
             return True
     # `[^\s<]*` stops at the next `<`, so a long run of `<` stays linear; a match that crossed a `<` also
     # matches from the last `<` it crossed.
@@ -205,6 +206,14 @@ def reads_secret(cmd: str, depth: int = 0) -> bool:
         if name and _program_reads_secret(name.group(1), cmd[cmd.index("\n", start) + 1:end], depth):
             return True
     return False
+
+
+def _is_output(exe: str, args, i: int) -> bool:
+    """Whether args[i] is where this command writes: after `>` or sort's `-o`, a file of tee, the target of a copy."""
+    before = args[i - 1] if i else ""
+    if exe in ("cp", "scp"):
+        return i > 0 and i == len(args) - 1 and not any(a == "-t" or a.startswith("--target-directory") for a in args)
+    return before.startswith(">") or exe == "tee" and before != "<" or exe == "sort" and before in ("-o", "--output")
 
 
 def _program_reads_secret(name: str, code: str, depth: int = 0) -> bool:
@@ -226,17 +235,24 @@ _KEYWORDS = {"in", "not", "and", "or", "if", "elif", "while", "for", "return", "
 _PATH_CALLS = {"expanduser", "expandvars", "join", "abspath", "realpath", "normpath", "resolve", "Path", "PurePath", "str",
                "fspath", "String"}  # they only build a path; the call around them, or what follows, says what it is for
 _MENTION_CALLS = {"print", "log", "info", "warn", "error", "write", "writelines", "write_text", "replace", "replaceAll",
-                  "startswith", "endswith", "startsWith", "endsWith", "includes", "indexOf", "count", "index", "find",
+                  "includes", "indexOf", "count", "index", "find",
                   "split", "sub", "search", "match", "exists", "isfile", "existsSync", "basename", "dirname"}
 _WRITE_DATA_CALLS = {"writeFile", "writeFileSync", "appendFile", "appendFileSync"}  # data comes after the path
-_COLLECT_CALLS = {"append", "add", "extend", "push", "insert", "set", "list", "tuple", "Set"}
+_COLLECT_CALLS = {"append", "add", "extend", "push", "insert", "set", "list", "tuple", "Set",
+                  "startswith", "endswith", "startsWith", "endsWith"}  # these pick a file that `open(f)` may read next
+_PATH_READS = {"read_text", "read_bytes", "open"}
 _PATH_CHECKS = {"exists", "is_file", "is_dir", "name", "stem", "suffix", "parent"}
 _AFTER_PATH = re.compile(r"[\s)]{0,8}\.(\w+)")
 # A read whose file is a variable or an expression: with one of these, a secret path stored anywhere may be what is read.
 _INDIRECT_READ = re.compile(
     r"\b(open|fopen|readFile|readFileSync|createReadStream|load_dotenv|dotenv_values|copy|copy2|copyfile|copyFileSync|run|Popen|"
     r"system|check_output|check_call|call|exec|execSync|execFileSync|spawn|spawnSync|load|loads|safe_load)\s*\(\s*(?!['\"`\s)])"
-    r"|[\w\]]\.read_(text|bytes)\(")
+    r"|[\w\])]\.read_(text|bytes)\(|[\w\])]\.open\(\s*(\)|['\"][rwabt+]{1,3}['\"])")  # p.read_text(), p.open(), p.open('r')
+_LITERAL = re.compile(r"(?<=['\"`])[^'\"`\s]+(?=['\"`])")
+
+
+def _names_secret(literal: str) -> bool:
+    return bool(re.search(r"[./]|^id_", literal)) and not re.search(r"\s|^\w[\w-]*=", literal) and _read_path(literal)
 
 
 def code_reads_secret(code: str) -> bool:
@@ -244,45 +260,69 @@ def code_reads_secret(code: str) -> bool:
     Printed, written as data, compared or checked for existence: a mention. Passed to any other call: a read.
     Only stored (a variable, a list): a read when the code also opens something it names indirectly.
     One pass over the tokens, so it is linear."""
-    calls, line, word, word_end, stored = [], 0, "", -1, False  # calls: [name, line, past its first argument]
+    use = _secret_use(code)
+    return use == "read" or use == "stored" and _INDIRECT_READ.search(code) is not None
+
+
+def _secret_use(code: str, depth: int = 0) -> str:
+    """The strongest use of a secret path in `code`: 'read', 'stored', or '' when it is at most mentioned."""
+    calls = []  # the open calls, each [name, line, past its first argument, mentions a secret path in this argument]
+    line, word, word_end, stored = 0, "", -1, False
+    archives = re.search(r"zipfile|tarfile", code, re.I) is not None
     for m in _CODE_TOKEN.finditer(code):
         tok, body = m.group(0), m.group(2)
         if tok == "\n":
             line += 1
         elif tok == "(":
             called = word if code[word_end:m.start()].strip() == "" and word_end >= 0 else ""
-            calls.append(["" if called in _KEYWORDS else called, line, False])
+            if called[:1] == "." and called[1:] in _PATH_READS and any(c[3] for c in calls[-8:]):
+                return "read"  # print((HOME / '.env').read_text()): the mention was the start of a read
+            calls.append(["" if called in _KEYWORDS else called, line, False, False])
         elif tok == ")":
             if calls:
                 calls.pop()
         elif tok == ",":
             if calls:
-                calls[-1][2] = True
+                calls[-1][2:] = True, False
         elif body is None:
             word, word_end = tok, m.end()
             continue
-        elif re.search(r"[./]|^id_", body) and not re.search(r"\s|^\w[\w-]*=", body) and _read_path(body):
-            use = _path_use(calls, line, code, m.end())
+        elif _names_secret(body):
+            use = _path_use(calls, line, code, m.end(), archives)
             if use == "read":
-                return True
+                return "read"
+            stored = stored or use == "stored"
+        elif depth < 3 and (tok[0] == "`" and "${" in body or
+                            word_end == m.start() and re.fullmatch(r"[rR]?[fF][rR]?", word) and "{" in body):
+            inner = body.replace("{{", "").replace("}}", "")  # f"{open('.env').read()}": the braces hold code
+            if inner.count("{") > inner.count("}"):  # f'{open('.env')}' (Python 3.12): this token ends too early
+                if any(map(_names_secret, _LITERAL.findall(code))):
+                    return "read"
+                depth = 3
+            use = _secret_use(body, depth + 1)
+            if use == "read":
+                return "read"
             stored = stored or use == "stored"
         word_end = -1
-    return stored and _INDIRECT_READ.search(code) is not None
+    return "stored" if stored else ""
 
 
-def _path_use(calls, line: int, code: str, end: int) -> str:
+def _path_use(calls, line: int, code: str, end: int, archives: bool) -> str:
     """'read', 'mention' or 'stored', for a path literal that ends at `end` inside these open calls."""
-    for name, opened, later_argument in reversed(calls[-8:]):
+    for call in reversed(calls[-8:]):
+        name, opened, later_argument, _ = call
         last = name.rsplit(".", 1)[-1]
         if last in ("Path", "PurePath") and (after := _AFTER_PATH.match(code, end)):
             return "mention" if after.group(1) in _PATH_CHECKS else "read"
         if not last or last in _PATH_CALLS:
             continue
         if last in _COLLECT_CALLS:
-            return "stored"
+            return "read" if last == "add" and archives else "stored"
         if opened == line and (last in _MENTION_CALLS or last in _WRITE_DATA_CALLS and later_argument):
-            moves = name in ("os.replace", "shutil.replace") or last == "write" and "zipfile" in code.lower()
-            return "read" if moves else "mention"
+            if name in ("os.replace", "shutil.replace") or last == "write" and archives:
+                return "read"  # it moves the file, or packs it
+            call[3] = True
+            return "mention"
         return "read"
     return "stored"
 

@@ -166,6 +166,10 @@ class GuardrailTest(unittest.TestCase):
             f"node -e \"fs.writeFileSync('a.ts', '/root/x/app{env}')\"",
             f"bash <<'EOF'\necho 'copy {env}.example to {env}'\nEOF",
             f"cat > run.sh <<'EOF'\nssh host 'bash -s' <<'IN'\ncat {env}\nIN\npython3 - <<'PY'\nopen('{env}')\nPY\nEOF",
+            f"python3 - <<'EOF'\nx = 1\nprint(f'copy {env} to {{x}}', open(p).read())\nEOF",
+            f"python3 - <<'EOF'\nimport os\nprint(f\"{{os.path.exists('{env}')}}\")\nEOF",
+            f"python3 - <<'EOF'\nprint('config/{env}', Path(p).read_text())\nEOF",
+            f"python3 - <<'EOF'\nSKIP = set()\nSKIP.add('{env}')\nprint(SKIP)\nEOF",
             f"wc -l {env}", f"ls -la {env}", f"cat {env}.example", f"source {env}.example", ". venv/bin/activate",
             "cat src/token.ts", "cat docs/chave-de-leitura.md", "grep -rn x src/tokens", "node -e \"h['token-type']\"",
         ):
@@ -192,7 +196,19 @@ class GuardrailTest(unittest.TestCase):
             py.format(f"import shutil\nshutil.copy('{env}', '/tmp/x')"),
             py.format(f"import zipfile\nz = zipfile.ZipFile('a.zip', 'w')\nz.write('{env}')"),
             py.format(f"# print(\nprint(open('{env}').read())"),
-            "cat ~/.config/app/chave-principal", "cat token-prod.txt", "cat token",
+            py.format(f"from pathlib import Path\nprint((Path.home() / '{env}').read_text())"),
+            py.format(f"from pathlib import Path\nprint((Path.home() / '{env}').expanduser().read_text())"),
+            py.format(f"from pathlib import Path\nfor l in (Path.cwd() / '{env}').open():\n    print(l)"),
+            py.format(f"from pathlib import Path\np = Path('{env}')\nprint(p.open().read())"),
+            py.format(f"from pathlib import Path\np = Path('{env}')\nprint(p.open('r').read())"),
+            py.format(f"from pathlib import Path\np = '{env}'\nprint(Path(p).read_text())"),
+            py.format(f"print(f\"{{open('{env}').read()}}\")"),
+            py.format(f"print(f'{{open('{env}').read()}}')"),  # Python 3.12 accepts the same quote inside
+            f"node - <<'EOF'\nconst fs = require('fs'); console.log(`${{fs.readFileSync('{env}', 'utf8')}}`)\nEOF",
+            py.format(f"import tarfile\nt = tarfile.open('a.tgz', 'w:gz'); t.add('{env}')"),
+            py.format(f"import os\nfor f in os.listdir('.'):\n    if f.endswith('{env}'):\n        print(open(f).read())"),
+            "cat ~/.config/app/chave-principal", "cat token-prod.txt", "cat token", "cp token-prod.txt /tmp/x",
+            "cp -t /tmp token-prod.txt", "sort -o out.txt token-prod.txt", "cat token-prod.txt > out.txt",
         ):
             with self.subTest(cmd=cmd):
                 d = bash(cmd)
@@ -202,10 +218,14 @@ class GuardrailTest(unittest.TestCase):
     def test_key_and_token_names_only_change_what_a_read_does(self):
         for path in ("config/chave-principal", "token-prod.txt"):
             self.assertEqual("allow", write(path)[0], path)  # the owner asked for a question on reads, no new refusal
+            for cmd in (f"echo x | tee {path}", f"tee -a {path} < a.txt", f"cp a.txt {path}", f"sort -o {path} a.txt",
+                        f"cat > {path} <<'EOF'\nabc\nEOF", f"cat a.txt >{path}", f"cat a.txt >> {path}"):
+                self.assertEqual("allow", bash(cmd)[0], cmd)
 
     def test_long_code_full_of_quotes_and_calls_is_judged_in_linear_time(self):
         env = "." + "env"
-        for unit in (f"print('{env}')\n", f"'{env}',", "a(", "\\'", "'", "x" * 9 + " ", f"p='{env}';"):
+        for unit in (f"print('{env}')\n", f"'{env}',", "a(", "\\'", "'", "x" * 9 + " ", f"p='{env}';", f"w.write('{env}')\n",
+                     f"f\"{{open('a')}}{{'{env}'}}\"\n", "f'{", "print((", "`${"):
             body = unit * (200_000 // len(unit))
             with self.subTest(unit=unit), deadline(15):
                 bash(f"python3 - <<'EOF'\n{body}\nEOF")

@@ -21,7 +21,8 @@ Not yet tagged. Newest first.
   file (`cat > run.sh <<EOF`) is data. Newly asked: `source .env`, `. ./.env`,
   `python3 -c "open('.env')"`, `node -e`, `ruby -e`, commands fed to a shell by a
   heredoc (`ssh host 'bash -s' <<EOF`), and files named `chave-*` or `token-*`
-  (reads only; writing them is not refused).
+  (reads only: writing them, by a tool or by the shell, neither asks nor is
+  refused).
 
 ### Update and gates (2026-12-17)
 
