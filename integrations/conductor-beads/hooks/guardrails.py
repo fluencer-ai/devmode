@@ -29,10 +29,12 @@ import shlex as _shlex
 
 _HEREDOC_OPEN = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
 _HEREDOC_LINE = re.compile(r"^[ \t]*(\w+)[ \t]*(?=\n|\)|\Z)", re.M)  # a line that can close a heredoc
-_INTERPRETER = re.compile(r"\b(python3?|node|ruby|perl|bash|sh|zsh|osascript)\b")
+_INTERPRETER = re.compile(r"(?<![\w.-])(python3?|node|ruby|perl|bash|sh|zsh|osascript)\b")  # not the `sh` of run.sh
 _READERS = {"cat", "less", "more", "head", "tail", "bat", "strings", "xxd", "od", "hexdump", "nl", "tac", "grep", "egrep",
             "fgrep", "rg", "ag", "sed", "awk", "jq", "yq", "base64", "diff", "sort", "uniq", "cut", "cp", "scp", "openssl",
-            "pbcopy", "tee", "dotenv", "python", "python3", "node", "ruby", "perl"}
+            "pbcopy", "tee", "dotenv", "source", "."}
+_CODE_PROGRAMS = re.compile(r"(python[\d.]*|node|deno|bun|ruby|perl)")
+_CODE_FLAG = re.compile(r"-\w*[ceEp]|--eval|--print")  # the next argument is a program: `python3 -Ic "..."`, `node -e "..."`
 _PREFIX = {"env", "command", "builtin", "nohup", "time", "exec", "xargs", "nice", "caffeinate", "sudo", "then", "do",
            "else", "if", "while", "until", "!", "{", "timeout"}
 _SEP = set(";|&()\n")
@@ -59,11 +61,17 @@ def secret_path(arg: str) -> bool:
     return base in ("auth.json", ".netrc", ".pgpass", ".npmrc", ".pypirc", "token", "tokens.json")
 
 
-def _heredocs(text: str, code_only: bool = False):
+def _read_path(arg: str) -> bool:
+    """A path that is a secret to read: secret_path plus files named after a key or a token (chave-*, token-*).
+    Writes keep to secret_path, so these names ask on a read and are never refused on a write."""
+    base = _os.path.basename(arg.strip("'\"").lower())
+    return secret_path(arg) or bool(re.fullmatch(r"(chave|token)s?[-_][\w-]+(\.(txt|key))?", base))
+
+
+def _heredocs(text: str):
     """(start, end) of each heredoc, left to right: `<<WORD`, its line, at least one body line, then the
     first line that is WORD alone (or WORD before a `)`). An unquoted WORD also closes on a line that is a
-    prefix of it. With code_only, only a heredoc fed to an interpreter on the same line (`python3 - <<EOF`)
-    counts, and its span starts at the interpreter. One pass plus an index of the closing lines, so a long
+    prefix of it. One pass plus an index of the closing lines, so a long
     command full of unclosed `<<` stays linear (S5: the regex this replaces backtracked quadratically)."""
     closers = {}
     for m in _HEREDOC_LINE.finditer(text):
@@ -73,13 +81,7 @@ def _heredocs(text: str, code_only: bool = False):
     lengths = sorted({len(w) for w in closers}, reverse=True)
     pos = 0
     while (m := _HEREDOC_OPEN.search(text, pos)) is not None:
-        start, seg, pos = m.start(), pos, m.start() + 1
-        if code_only:  # the interpreter sits before this `<<` on its line, with no `<` between
-            seg = max(seg, text.rfind("\n", seg, start) + 1, text.rfind("<", seg, start) + 1)
-            name = _INTERPRETER.search(text, seg, start)
-            if name is None:
-                continue
-            start = name.start()
+        start, pos = m.start(), m.start() + 1
         nl, word = text.find("\n", m.end()), m.group(2)
         sizes = [len(word)] if m.group(1) else [n for n in lengths if n <= len(word)]
         for n in sizes if nl >= 0 else ():
@@ -153,10 +155,15 @@ def simple_commands(cmd: str):
     return res
 
 
-def reads_secret(cmd: str) -> bool:
+def reads_secret(cmd: str, depth: int = 0) -> bool:
     """True when some simple command prints, copies or loads a secret file into a program."""
     for w in simple_commands(cmd):
         exe, args = _os.path.basename(w[0]), w[1:]
+        if _CODE_PROGRAMS.fullmatch(exe):  # `python3 -c "<code>"` runs the code; any other argument is a file it gets
+            code = {i + 1 for i, a in enumerate(args) if _CODE_FLAG.fullmatch(a)}
+            if any(_program_reads_secret(exe, a) if i in code else secret_path(a) for i, a in enumerate(args)):
+                return True
+            continue
         if exe not in _READERS:
             continue
         if exe == "cut" and all(re.fullmatch(r"-f1|1", x) for x in (args[args.index("-f") + 1:args.index("-f") + 2] if "-f" in args else [a for a in args if a.startswith("-f")])):
@@ -178,27 +185,106 @@ def reads_secret(cmd: str) -> bool:
                     have_pat = True
                     continue
                 files.append(x)
-            if any(secret_path(f) for f in files):
+            if any(_read_path(f) for f in files):
                 return True
             continue
         if exe in ("scp", "rsync", "ssh", "sftp"):  # -i key / -F config only authenticate; they never print the file
             args = [a for i, a in enumerate(args) if not (a in ("-i", "-F", "-o", "-e") or (i and args[i - 1] in ("-i", "-F", "-o", "-e")))]
-        if exe in ("python", "python3", "node", "ruby", "perl") and not any(secret_path(a) for a in args):
-            continue
-        if any(secret_path(a) for a in args if not a.startswith("-") or exe == "openssl"):
+        if any(_read_path(a) for a in args if not a.startswith("-") or exe == "openssl"):
             return True
     # `[^\s<]*` stops at the next `<`, so a long run of `<` stays linear; a match that crossed a `<` also
     # matches from the last `<` it crossed.
     if re.search(r"<\s*[^\s<]*\.env\b(?!\.(example|sample|template))", _drop_heredocs(cmd, "")):
         return True  # `while read l; do ...; done < .env`
-    for start, end in _heredocs(cmd, code_only=True):  # `python3 - <<EOF ... open('.env') ... EOF`: the body runs
-        if any(secret_path(s) for s in _QUOTED.findall(cmd[start:end])):
+    last = 0
+    for start, end in _heredocs(cmd):  # `python3 - <<EOF ... open('.env') ... EOF`: the body runs
+        # Its interpreter sits before the `<<` on the same line, with no `<` between. Without one the body is data
+        # (`cat > run.sh <<EOF`), whatever heredocs that text holds.
+        name = _INTERPRETER.search(cmd, max(last, cmd.rfind("\n", last, start) + 1, cmd.rfind("<", last, start) + 1), start)
+        last = end
+        if name and _program_reads_secret(name.group(1), cmd[cmd.index("\n", start) + 1:end], depth):
             return True
     return False
 
 
+def _program_reads_secret(name: str, code: str, depth: int = 0) -> bool:
+    """Whether program text, from a heredoc or a `-c`/`-e` argument, reads a secret file."""
+    if name in _SHELLS and depth < 4:  # its lines are commands; `bash -c 'python3 -' <<EOF` feeds code instead
+        return reads_secret(code, depth + 1) or code_reads_secret(code)
+    if name.startswith("python") or name in ("node", "deno", "bun"):
+        return code_reads_secret(code)
+    return any(secret_path(s) for s in _QUOTED.findall(code))  # ruby, perl, osascript: any secret path asks
+
+
 # Any quoted literal that looks like a path (has a dot or a slash, or names a key); secret_path decides.
 _QUOTED = re.compile(r"['\"`]([^'\"`\s]*(?:[./][^'\"`\s]*|id_[^'\"`\s]*))['\"`]")
+
+
+# Python and JavaScript, read as tokens: an escape, a word, a one-line string, or one character.
+_CODE_TOKEN = re.compile(r"\\.|[\w.$]+|(['\"`])((?:(?!\1)[^\\\n]|\\.)*)\1|\n|\S")
+_KEYWORDS = {"in", "not", "and", "or", "if", "elif", "while", "for", "return", "assert", "await", "typeof"}
+_PATH_CALLS = {"expanduser", "expandvars", "join", "abspath", "realpath", "normpath", "resolve", "Path", "PurePath", "str",
+               "fspath", "String"}  # they only build a path; the call around them, or what follows, says what it is for
+_MENTION_CALLS = {"print", "log", "info", "warn", "error", "write", "writelines", "write_text", "replace", "replaceAll",
+                  "startswith", "endswith", "startsWith", "endsWith", "includes", "indexOf", "count", "index", "find",
+                  "split", "sub", "search", "match", "exists", "isfile", "existsSync", "basename", "dirname"}
+_WRITE_DATA_CALLS = {"writeFile", "writeFileSync", "appendFile", "appendFileSync"}  # data comes after the path
+_COLLECT_CALLS = {"append", "add", "extend", "push", "insert", "set", "list", "tuple", "Set"}
+_PATH_CHECKS = {"exists", "is_file", "is_dir", "name", "stem", "suffix", "parent"}
+_AFTER_PATH = re.compile(r"[\s)]{0,8}\.(\w+)")
+# A read whose file is a variable or an expression: with one of these, a secret path stored anywhere may be what is read.
+_INDIRECT_READ = re.compile(
+    r"\b(open|fopen|readFile|readFileSync|createReadStream|load_dotenv|dotenv_values|copy|copy2|copyfile|copyFileSync|run|Popen|"
+    r"system|check_output|check_call|call|exec|execSync|execFileSync|spawn|spawnSync|load|loads|safe_load)\s*\(\s*(?!['\"`\s)])"
+    r"|[\w\]]\.read_(text|bytes)\(")
+
+
+def code_reads_secret(code: str) -> bool:
+    """Whether Python or JavaScript text reads a secret file, judged by what is done with each secret path in it.
+    Printed, written as data, compared or checked for existence: a mention. Passed to any other call: a read.
+    Only stored (a variable, a list): a read when the code also opens something it names indirectly.
+    One pass over the tokens, so it is linear."""
+    calls, line, word, word_end, stored = [], 0, "", -1, False  # calls: [name, line, past its first argument]
+    for m in _CODE_TOKEN.finditer(code):
+        tok, body = m.group(0), m.group(2)
+        if tok == "\n":
+            line += 1
+        elif tok == "(":
+            called = word if code[word_end:m.start()].strip() == "" and word_end >= 0 else ""
+            calls.append(["" if called in _KEYWORDS else called, line, False])
+        elif tok == ")":
+            if calls:
+                calls.pop()
+        elif tok == ",":
+            if calls:
+                calls[-1][2] = True
+        elif body is None:
+            word, word_end = tok, m.end()
+            continue
+        elif re.search(r"[./]|^id_", body) and not re.search(r"\s|^\w[\w-]*=", body) and _read_path(body):
+            use = _path_use(calls, line, code, m.end())
+            if use == "read":
+                return True
+            stored = stored or use == "stored"
+        word_end = -1
+    return stored and _INDIRECT_READ.search(code) is not None
+
+
+def _path_use(calls, line: int, code: str, end: int) -> str:
+    """'read', 'mention' or 'stored', for a path literal that ends at `end` inside these open calls."""
+    for name, opened, later_argument in reversed(calls[-8:]):
+        last = name.rsplit(".", 1)[-1]
+        if last in ("Path", "PurePath") and (after := _AFTER_PATH.match(code, end)):
+            return "mention" if after.group(1) in _PATH_CHECKS else "read"
+        if not last or last in _PATH_CALLS:
+            continue
+        if last in _COLLECT_CALLS:
+            return "stored"
+        if opened == line and (last in _MENTION_CALLS or last in _WRITE_DATA_CALLS and later_argument):
+            moves = name in ("os.replace", "shutil.replace") or last == "write" and "zipfile" in code.lower()
+            return "read" if moves else "mention"
+        return "read"
+    return "stored"
 
 
 _ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)

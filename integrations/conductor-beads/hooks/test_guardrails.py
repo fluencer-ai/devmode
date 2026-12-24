@@ -150,6 +150,66 @@ class GuardrailTest(unittest.TestCase):
             self.assertEqual(bash(f"python3 - <<EOF\nopen('{name}').close()\nEOF")[0], "ask", name)
         self.assertEqual(bash("python3 - <<EOF\nprint(d['token'])\nEOF")[0], "allow")
 
+    # R06 asks when a command reads a secret file, not when it only mentions one
+    def test_mentioning_a_secret_file_is_not_reading_it(self):
+        env = "." + "env"
+        cred = f"LoadCredential=app{env}:/root/ops/app{env}"
+        for cmd in (
+            f"python3 - <<'EOF'\np='a.ts'\ns=open(p).read().replace('X','{cred}')\nopen(p,'w').write(s)\nEOF",
+            f"python3 - <<'EOF'\nopen('unit.service','a').write('EnvironmentFile=/root/app/{env}')\nEOF",
+            f"python3 - <<'EOF'\nprint('config/{env}')\nEOF",
+            f"python3 - <<'EOF'\np='a.ts'\ns=open(p).read()\nprint(s.count('{env}'), s.replace('x/{env}', 'y'))\nEOF",
+            f"python3 - <<'EOF'\nimport os\nprint(os.path.exists('{env}'))\nEOF",
+            f"python3 - <<'EOF'\nfrom pathlib import Path\nprint(Path('app/{env}').exists())\nEOF",
+            f"python3 - <<'EOF'\nSKIP = {{'{env}', 'dist'}}\nprint(len(SKIP))\nEOF",
+            f"python3 -c \"p='a.ts'; s=open(p).read(); open(p,'w').write(s.replace('X','{cred}'))\"",
+            f"node -e \"fs.writeFileSync('a.ts', '/root/x/app{env}')\"",
+            f"bash <<'EOF'\necho 'copy {env}.example to {env}'\nEOF",
+            f"cat > run.sh <<'EOF'\nssh host 'bash -s' <<'IN'\ncat {env}\nIN\npython3 - <<'PY'\nopen('{env}')\nPY\nEOF",
+            f"wc -l {env}", f"ls -la {env}", f"cat {env}.example", f"source {env}.example", ". venv/bin/activate",
+            "cat src/token.ts", "cat docs/chave-de-leitura.md", "grep -rn x src/tokens", "node -e \"h['token-type']\"",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual("allow", bash(cmd)[0])
+
+    def test_really_reading_a_secret_file_asks(self):
+        env = "." + "env"
+        py = "python3 - <<'EOF'\n{}\nEOF"
+        for cmd in (
+            f"source {env}", f". ./{env}", f"set -a; source /root/app/{env}; set +a", f"bash -c 'source {env}'",
+            f"python3 -c \"print(open('{env}').read())\"", f"python3.12 -Ic \"print(open('{env}').read())\"",
+            f"node -e \"console.log(require('fs').readFileSync('{env}','utf8'))\"",
+            f"ruby -e \"puts File.read('{env}')\"", f"python3 load.py {env}",
+            f"bash <<'EOF'\ncat {env}\nEOF", f"bash -c 'python3 -' <<'EOF'\nprint(open('{env}').read())\nEOF",
+            py.format(f"print(open('/root/ops/app{env}').read())"),
+            py.format(f"import os\nprint(open(os.path.expanduser('~/app/{env}')).read())"),
+            py.format(f"from pathlib import Path\nprint(Path('{env}').read_text())"),
+            py.format(f"p = '{env}'\nprint(open(p).read())"),
+            py.format(f"from pathlib import Path\np = Path('{env}')\nprint(p.read_text())"),
+            py.format(f"for f in ['a', '{env}']:\n    print(open(f).read())"),
+            py.format(f"print(open(\n    '{env}'\n).read())"),
+            py.format(f"import subprocess\nsubprocess.run(['cat', '{env}'])"),
+            py.format(f"import shutil\nshutil.copy('{env}', '/tmp/x')"),
+            py.format(f"import zipfile\nz = zipfile.ZipFile('a.zip', 'w')\nz.write('{env}')"),
+            py.format(f"# print(\nprint(open('{env}').read())"),
+            "cat ~/.config/app/chave-principal", "cat token-prod.txt", "cat token",
+        ):
+            with self.subTest(cmd=cmd):
+                d = bash(cmd)
+                self.assertEqual("ask", d[0])
+                self.assertTrue(d[1].startswith("R06"), d)
+
+    def test_key_and_token_names_only_change_what_a_read_does(self):
+        for path in ("config/chave-principal", "token-prod.txt"):
+            self.assertEqual("allow", write(path)[0], path)  # the owner asked for a question on reads, no new refusal
+
+    def test_long_code_full_of_quotes_and_calls_is_judged_in_linear_time(self):
+        env = "." + "env"
+        for unit in (f"print('{env}')\n", f"'{env}',", "a(", "\\'", "'", "x" * 9 + " ", f"p='{env}';"):
+            body = unit * (200_000 // len(unit))
+            with self.subTest(unit=unit), deadline(15):
+                bash(f"python3 - <<'EOF'\n{body}\nEOF")
+
     def test_rm_rf_with_targets_from_input_or_after_double_dash_asks(self):
         for cmd in ("find . -name build | xargs rm -rf", "rm -rf -- -x", "rm -rf -- -rf build"):
             self.assertEqual(bash(cmd)[0], "ask", cmd)
