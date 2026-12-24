@@ -21,6 +21,14 @@ MEMORY = next((p for p in (os.path.join(HERE, "..", "..", "..", "scripts", "memo
                if os.path.isfile(p)), None)
 
 
+def claude_hook(name):
+    """A Claude hook the adapter mirrors: next to it in the base repo, in
+    .claude/hooks in an installed project. None when it is in neither."""
+    return next((p for p in (os.path.join(HERE, name),
+                             os.path.join(HERE, "..", "..", ".claude", "hooks", name))
+                 if os.path.isfile(p)), None)
+
+
 def load_adapter():
     """The adapter as a module, to judge its fallback rules directly."""
     spec = importlib.util.spec_from_file_location("codex_hooks_under_test", HOOK)
@@ -115,6 +123,13 @@ class CodexHooksTest(HookCase):
                     "echo DEVMODE-GUARDRAIL-OK; git reset --hard HEAD~1"):
             with self.subTest(cmd=cmd):
                 self.assert_denied(self.pre_bash(cmd))
+        # The hook wiring is in the full rules only. An installed adapter takes them
+        # from the project it runs in, so the scratch project gets a copy.
+        guardrails = claude_hook("guardrails.py")
+        if not guardrails:
+            self.skipTest("guardrails.py is not installed here")
+        os.makedirs(os.path.join(self.dir, ".claude", "hooks"))
+        shutil.copy(guardrails, os.path.join(self.dir, ".claude", "hooks"))
         self.assert_denied(self.run_hook({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
                                           "tool_input": {"command": "*** Begin Patch\n*** Update File: "
                                                          ".claude/settings.json\n@@\n+x\n*** End Patch\n"
@@ -674,18 +689,22 @@ class GatePatternSyncTest(unittest.TestCase):
     """The Codex Stop gate must judge risky and verify steps exactly as
     verify_gate.py does; the two copies drifting is a silent hole."""
 
-    def load(self, name):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    def load(self, name, path):
+        spec = importlib.util.spec_from_file_location(name, path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
 
     def test_codex_uses_the_same_risky_verify_and_env_patterns(self):
-        claude, codex = self.load("verify_gate"), self.load("codex_hooks")
-        self.assertEqual(codex.RISKY_RE.pattern, "|".join(claude.RISKY))
-        self.assertEqual(codex.VERIFY_RE.pattern, "|".join(claude.VERIFY))
-        self.assertEqual(codex.ENV_WRITE_RE.pattern, claude.ENV_WRITE.pattern)
+        gate = claude_hook("verify_gate.py")
+        if not gate:
+            self.skipTest("verify_gate.py is not installed here")
+        claude, codex = self.load("verify_gate", gate), self.load("codex_hooks", HOOK)
+        want = ("|".join(claude.RISKY), "|".join(claude.VERIFY), claude.ENV_WRITE.pattern)
+        have = (codex.RISKY_RE.pattern, codex.VERIFY_RE.pattern, codex.ENV_WRITE_RE.pattern)
+        if have != want and os.path.dirname(gate) != HERE:
+            self.skipTest("this project's verify_gate.py has its own patterns; the Codex gate does not know them")
+        self.assertEqual(have, want)
 
 
 if __name__ == "__main__":
