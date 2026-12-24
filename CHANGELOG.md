@@ -4,6 +4,26 @@
 
 Not yet tagged. Newest first.
 
+### Memory and secret reads (2026-12-23)
+
+- **Memory at session start:** every decision, correction and preference is now
+  shown whole. Before, a session saw 8 lines (5 entries, clipped at 160
+  characters) with no notice of the rest. Facts take the lines the rules leave
+  free, and the last line counts the ones left out. Claude Code accepts 10,000
+  characters from a hook and Codex about 2,500 tokens, so past that
+  the newest rules stay whole and the second line says how many are missing and
+  tells the agent to run `memory.py prime`, which has no size limit.
+  `memory.py prime` takes `--max-chars`.
+- **R06 asks on a read of a secret file, not on a mention.** In Python and
+  JavaScript text (a heredoc or `-c`/`-e`) a secret path that is printed, written
+  as data, compared or checked for existence no longer asks; passed to any other
+  call, or stored next to an indirect read (`open(p)`), it does. Text saved to a
+  file (`cat > run.sh <<EOF`) is data. Newly asked: `source .env`, `. ./.env`,
+  `python3 -c "open('.env')"`, `node -e`, `ruby -e`, commands fed to a shell by a
+  heredoc (`ssh host 'bash -s' <<EOF`), and files named `chave-*` or `token-*`
+  (reads only: writing them, by a tool or by the shell, neither asks nor is
+  refused).
+
 ### Update and gates (2026-12-17)
 
 - **Faster Stop gates:** `verify_gate.py` and `devmode_phase_gate.py` read the

@@ -50,36 +50,61 @@ class CoreTest(unittest.TestCase):
     def test_fold_skips_garbage_lines(self):
         self.assertEqual(memory.fold([{"nope": 1}, "x", None]), [])
 
-    def test_prime_lines_budget_and_order(self):
-        recs = [memory.make_record(f"fact {i} " + "z" * 300, kind="fact", scope="project",
-                                   now=f"2026-11-{10 + i:02d}T00:00:00Z") for i in range(5)]
-        g = memory.make_record("Reply in PT-BR", kind="preference", scope="global", now=NOW)
-        lines = memory.prime_lines([g], recs, limit=6, max_text=80)
-        self.assertEqual(len(lines), 6)  # limit counts every emitted line, headers included
-        self.assertIn("About you", lines[1])
-        self.assertIn("Reply in PT-BR", "\n".join(lines))
-        project_items = [ln for ln in lines if "fact " in ln]
-        self.assertEqual(len(project_items), 2)
-        self.assertIn("fact 4", project_items[0])  # newest first
-        self.assertTrue(all(len(ln) <= 110 for ln in project_items))
+    @staticmethod
+    def _recs(n, kind, scope="project", text="{kind} {i}"):
+        return [memory.make_record(text.format(kind=kind, i=i), kind=kind, scope=scope,
+                                   now=f"2026-11-{10 + i:02d}T00:00:00Z") for i in range(n)]
 
-    def test_prime_lines_keeps_room_for_both_scopes(self):
-        gl = [memory.make_record(f"pref {i}", kind="preference", scope="global",
-                                 now=f"2026-11-{10 + i:02d}T00:00:00Z") for i in range(8)]
-        pl = [memory.make_record(f"decision {i}", kind="decision", scope="project",
-                                 now=f"2026-11-{10 + i:02d}T00:00:00Z") for i in range(4)]
-        for g, p in ((gl, pl), (gl[:4], pl)):
-            lines = memory.prime_lines(g, p, limit=8)
-            self.assertLessEqual(len(lines), 8)
-            self.assertTrue(any("decision" in ln for ln in lines), lines)
-            self.assertTrue(any("pref" in ln for ln in lines), lines)
+    def test_prime_lines_shows_every_rule_uncut_whatever_the_limit(self):
+        long = "z" * 700
+        rules = [memory.make_record(f"{k} {i} {long} end", kind=k, scope="project", now=NOW)
+                 for k in ("decision", "correction", "preference") for i in range(5)]
+        g = self._recs(3, "preference", "global")
+        text = "\n".join(memory.prime_lines(g, rules, limit=8))
+        for r in rules + g:
+            self.assertIn(r["text"], text)
+        self.assertNotIn("not shown", text)
 
-    def test_prime_lines_gives_unused_room_to_the_other_scope(self):
-        pl = [memory.make_record(f"decision {i}", kind="decision", scope="project", now=NOW)
-              for i in range(10)]
-        lines = memory.prime_lines([], pl, limit=8)
-        self.assertEqual(len(lines), 8)
-        self.assertEqual(sum("decision" in ln for ln in lines), 6)
+    def test_prime_lines_facts_use_the_lines_the_rules_leave_and_the_rest_is_counted(self):
+        facts = self._recs(9, "fact", text="fact {i} " + "z" * 300)
+        lines = memory.prime_lines([], self._recs(2, "decision") + facts, limit=8)
+        self.assertIn("decision 1", lines[2])  # rules first, newest first
+        shown = [ln for ln in lines if "[fact]" in ln]
+        self.assertEqual(4, len(shown))
+        self.assertIn("fact 8", shown[0])
+        self.assertTrue(all(len(ln) <= 200 for ln in shown))
+        self.assertIn("5 facts not shown", lines[-1])
+        self.assertIn("memory.py list", lines[-1])
+
+    def test_prime_lines_facts_keep_room_for_both_scopes(self):
+        lines = memory.prime_lines(self._recs(8, "fact", "global", "you {i}"), self._recs(4, "fact"), limit=8)
+        self.assertTrue(any("] you " in ln for ln in lines), lines)
+        self.assertTrue(any("] fact " in ln for ln in lines), lines)
+        self.assertIn("7 facts not shown", lines[-1])
+
+    def test_prime_lines_over_max_chars_keeps_the_newest_rules_whole_and_says_how_many_are_missing(self):
+        rules = self._recs(15, "decision", text="rule {i} " + "z" * 300 + " end")
+        lines = memory.prime_lines([], rules + self._recs(3, "fact"), limit=30, max_chars=2000)
+        text = "\n".join(lines)
+        self.assertLessEqual(len(text), 2000)
+        shown = [ln for ln in lines if "[decision]" in ln]
+        self.assertGreater(len(shown), 2)
+        self.assertIn("rule 14 ", shown[0])
+        self.assertTrue(all(" end  (m-" in ln for ln in shown))
+        self.assertIn(f"{15 - len(shown)} more rules", lines[1])  # near the top, where a reader sees it
+        self.assertIn("memory.py prime", lines[1])
+        self.assertIn("3 facts not shown", lines[-1])
+
+    def test_prime_lines_drops_facts_before_any_rule(self):
+        lines = memory.prime_lines([], self._recs(3, "decision") + self._recs(9, "fact"), limit=20, max_chars=400)
+        self.assertEqual(3, sum("[decision]" in ln for ln in lines))
+        self.assertNotIn("more rules", "\n".join(lines))
+        self.assertLessEqual(len("\n".join(lines)), 400)
+
+    def test_prime_lines_one_huge_rule_still_says_it_is_there(self):
+        lines = memory.prime_lines([], self._recs(1, "decision", text="x" * 5000), max_chars=1000)
+        self.assertLessEqual(len("\n".join(lines)), 1000)
+        self.assertIn("1 more rule ", lines[1])
 
     def test_prime_lines_never_shows_a_legacy_secret(self):
         old = {"v": 1, "id": "m-0000000001", "ts": NOW, "kind": "fact",
@@ -92,15 +117,7 @@ class CoreTest(unittest.TestCase):
     def test_prime_lines_breaks_same_second_ties_by_newest_write(self):
         recs = [memory.make_record(f"fact {i}", kind="fact", scope="project", now=NOW) for i in range(8)]
         lines = memory.prime_lines([], recs, limit=4)
-        self.assertEqual(["fact 7", "fact 6"], [ln.split("] ")[1].split("  (")[0] for ln in lines[2:]])
-
-    def test_prime_lines_small_limit_keeps_the_project_scope(self):
-        g = memory.make_record("Reply in PT-BR", kind="preference", scope="global", now=NOW)
-        p = memory.make_record("use pnpm", kind="preference", scope="project", now=NOW)
-        lines = memory.prime_lines([g], [p], limit=3)
-        self.assertEqual(3, len(lines))
-        self.assertIn("use pnpm", lines[2])
-        self.assertEqual([], memory.prime_lines([g], [p], limit=2))
+        self.assertEqual(["fact 7", "fact 6"], [ln.split("] ")[1].split("  (")[0] for ln in lines[2:4]])
 
     def test_prime_lines_empty_is_empty(self):
         self.assertEqual(memory.prime_lines([], [], limit=5), [])

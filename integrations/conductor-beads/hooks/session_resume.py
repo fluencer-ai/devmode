@@ -6,8 +6,8 @@ compaction; loop-engineering: maintain external state and resume from it).
 It reads the project's own durable state (`.devmode/scorecard.json` + the active
 conductor track) and prints a compact pointer to stdout, which Claude Code adds
 to the session's starting context. It also prints the memory block from
-`.devmode/memory.py prime` (the user's preferences + this project's decisions),
-capped at a few lines. This runs once per session, never per message. Pure read,
+`.devmode/memory.py prime`: every preference, decision and correction, then the
+facts that fit. This runs once per session, never per message. Pure read,
 fail-OPEN: any problem → print nothing, exit 0 (a resume hint must never block a
 session).
 """
@@ -17,7 +17,10 @@ import os
 import subprocess
 import sys
 
-MEMORY_LIMIT = 8  # lines of memory per session start; the rest stays one `list` away
+MEMORY_LIMIT = 8  # facts are shown only while the block is under this many lines; rules always are
+# Claude Code hands over at most 10,000 characters of a hook's stdout; past that the session gets a
+# 2,000-character preview and a file path. So the memory gets what the resume hint leaves of this.
+MAX_OUTPUT = 9900
 
 CRITERIA = ["correctness", "design", "testing", "safety", "clarity"]
 
@@ -44,14 +47,14 @@ def is_devmode_memory(script):
         return False
 
 
-def memory_block(root):
-    """The `memory.py prime` output, or [] when there is no memory or no script."""
+def memory_block(root, max_chars=MAX_OUTPUT):
+    """The `memory.py prime` output within max_chars, or [] when there is no memory or no script."""
     script = os.path.join(root, ".devmode", "memory.py")
     if not is_devmode_memory(script):
         return []
     try:
         p = subprocess.run([sys.executable, script, "prime", "--root", root,
-                            "--limit", str(MEMORY_LIMIT)],
+                            "--limit", str(MEMORY_LIMIT), "--max-chars", str(max_chars)],
                            capture_output=True, text=True, timeout=5)
     except Exception:
         return []
@@ -91,7 +94,8 @@ def resume_block(root):
 def main():
     root = os.environ.get("CLAUDE_PROJECT_DIR", ".")
     lines = []
-    for block in (resume_block, memory_block):  # each fails open on its own
+    for block in (resume_block,  # each fails open on its own
+                  lambda r: memory_block(r, max(0, MAX_OUTPUT - len("\n".join(lines)) - 1))):
         try:
             lines += block(root)
         except Exception:

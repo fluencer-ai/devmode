@@ -410,8 +410,10 @@ relative links to every skill instead. The Claude configuration stays intact.
 > (last phase, score, active track, next action) read from
 > `.devmode/scorecard.json`: read-only, fail-open. That way a new session
 > **continues where the loop stopped** instead of starting from scratch (a
-> pattern from `notque/claude-code-starter-kit`, MIT). The same hook primes up
-> to 8 lines of **memory**: what the orchestrator recorded about you
+> pattern from `notque/claude-code-starter-kit`, MIT). The same hook shows the
+> **memory**, every decision, correction and preference whole and then the facts
+> that fit (past the host's size limit it says how many rules are missing and how
+> to read them): what the orchestrator recorded about you
 > (`~/.devmode/memories.jsonl`) and this project (`.beads/memories.jsonl`,
 > created by the installer, mirrored to `bd remember` when Beads is live).
 

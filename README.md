@@ -273,7 +273,11 @@ deleted, `forget` writes a tombstone, `--supersedes` replaces an entry.
 | project | `.beads/memories.jsonl` (created by the installer) | decisions, facts, corrections, preferences for this project; mirrored to `bd remember` when Beads is live |
 | global | `~/.devmode/memories.jsonl` | your own preferences, in every project |
 
-The SessionStart hook primes at most 8 lines once per session. On Claude Code
+Once per session, the SessionStart hook shows every decision, correction and
+preference whole, then the facts that fit, and says how many facts it left out.
+A host caps what a hook may print (10,000 characters on Claude Code): past that
+the newest rules stay and the block says how many are missing and which command
+shows them all (`memory.py prime`). On Claude Code
 the installer wires that hook **by default** (only the memory hook; the gates
 stay behind `--with-guardrails`), and the project `CLAUDE.md` / `AGENTS.md` tell
 every session, `/devmode` or not, to prime memory at the start, record

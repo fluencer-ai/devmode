@@ -736,13 +736,18 @@ def _is_devmode_memory(script: str) -> bool:
         return False
 
 
-def _memory_prime(root: str) -> str:
-    """`.devmode/memory.py prime`, capped; "" when absent. Once per session, never per turn."""
+# Codex hands the model about 2,500 tokens of a hook's output; past that it shows a head-and-tail preview.
+_MAX_SESSION_OUTPUT = 7500
+
+
+def _memory_prime(root: str, max_chars: int = _MAX_SESSION_OUTPUT) -> str:
+    """`.devmode/memory.py prime` within max_chars; "" when absent. Once per session, never per turn."""
     script = os.path.join(root, ".devmode", "memory.py")
     if not _is_devmode_memory(script):
         return ""
     try:
-        proc = subprocess.run([sys.executable, script, "prime", "--root", root, "--limit", "8"],
+        proc = subprocess.run([sys.executable, script, "prime", "--root", root, "--limit", "8",
+                               "--max-chars", str(max_chars)],
                               capture_output=True, text=True, timeout=5)
     except Exception:
         return ""
@@ -750,8 +755,9 @@ def _memory_prime(root: str) -> str:
 
 
 def _session_start(root: str) -> int:
-    parts = []
-    for block in (_warm_resume, _memory_prime):  # each fails open on its own
+    parts: list[str] = []
+    for block in (_warm_resume,  # each fails open on its own
+                  lambda r: _memory_prime(r, max(0, _MAX_SESSION_OUTPUT - sum(len(p) + 1 for p in parts)))):
         try:
             parts.append(block(root))
         except Exception:

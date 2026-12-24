@@ -15,7 +15,7 @@ effort and the file stays the source.
   memory.py add "<text>" [--kind K] [--scope project|global] [--tags a,b] [--supersedes ID]
   memory.py list [--scope all|project|global] [--query Q] [--json]
   memory.py forget <id> [--reason R]
-  memory.py prime [--limit N]                      compact block for a fresh context
+  memory.py prime [--limit N] [--max-chars N]      block for a fresh context: every rule, then facts
 
 Kinds: preference, decision, fact, correction. Secret-looking text is refused (exit 2).
 """
@@ -31,6 +31,7 @@ import sys
 from datetime import datetime, timezone
 
 KINDS = ("preference", "decision", "fact", "correction")
+RULE_KINDS = ("preference", "decision", "correction")  # shown whole at session start; facts take what is left
 SCOPES = ("project", "global")
 
 # ---------------------------------------------------------------- pure core
@@ -103,36 +104,72 @@ def _clip(text, n):
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
-def prime_lines(global_live, project_live, *, limit=12, max_text=160):
-    """The compact block injected into a fresh context: at most `limit` lines,
-    headers included. Global entries come first, then project entries, newest
-    first (a same-second tie goes to the later write). When both scopes have
-    entries, each keeps at least half the room, and room one scope does not use
-    goes to the other; when the room fits only one scope, the project wins. An
-    entry that looks like a credential (written before the screen existed) is
-    never shown."""
+def _row(r, max_text=None):
+    text = " ".join(str(r["text"]).split())
+    return f"   - [{r.get('kind', 'fact')}] {text if max_text is None else _clip(text, max_text)}  ({r['id']})"
+
+
+def prime_lines(global_live, project_live, *, limit=12, max_text=160, max_chars=None):
+    """The compact block injected into a fresh context.
+
+    Every rule (decision, correction, preference) is shown whole, newest first,
+    global ones before the project's. Facts take the lines the rules leave free
+    under `limit`, clipped at `max_text`, shared between the scopes; the last
+    line counts the facts left out. `max_chars` is the room the host gives a
+    hook: past it the facts go first, then the oldest rules, and the second line
+    says how many rules are missing and how to read them. An entry that looks
+    like a credential (written before the screen existed) is never shown."""
     def newest(rs):
         rs = [r for r in rs if not looks_secret(str(r.get("text", "")))]
         order = sorted(enumerate(rs), key=lambda p: (str(p[1].get("ts", "")), p[0]), reverse=True)
         return [r for _, r in order]
 
-    sections = [(t, newest(rs)) for t, rs in (("About you (global)", global_live),
-                                               ("This project", project_live))]
-    sections = [s for s in sections if s[1]]
-    if len(sections) == 2 and limit - 3 < 2:  # no room for one entry in each: keep the project
-        sections = sections[1:]
-    room = limit - 1 - len(sections)  # the title line + one header per section
-    if not sections or room < len(sections):
+    scopes = [("About you (global)", newest(global_live)), ("This project", newest(project_live))]
+    scopes = [(title, [r for r in rs if r.get("kind") in RULE_KINDS],
+               [r for r in rs if r.get("kind") not in RULE_KINDS]) for title, rs in scopes if rs]
+    if not scopes:
         return []
-    take = [min(len(rs), room // len(sections)) for _, rs in sections]
-    for i, (_, rs) in enumerate(sections):  # hand the leftover room to whoever can use it
-        take[i] = min(len(rs), take[i] + room - sum(take))
-    out = ["[devmode] Memory: apply these, and record new ones with .devmode/memory.py add"]
-    for (title, rows), n in zip(sections, take):
-        out.append(f"  {title}:")
-        for r in rows[:n]:
-            out.append(f"   - [{r.get('kind', 'fact')}] {_clip(r['text'], max_text)}  ({r['id']})")
-    return out
+    n_facts = sum(len(facts) for _, _, facts in scopes)
+
+    def render(rules, take):
+        """The block with these rule ids and the newest `take[i]` facts of each scope."""
+        missing = sum(len(rs) for _, rs, _ in scopes) - len(rules)
+        out = ["[devmode] Memory: apply these, and record new ones with .devmode/memory.py add"]
+        if missing:
+            out.append(f"  ! {missing} more rule{'s' if missing > 1 else ''} did not fit here. Before any work, "
+                       "read them all: python3 .devmode/memory.py prime")
+        for (title, rs, facts), n in zip(scopes, take):
+            rows = [_row(r) for r in rs if r["id"] in rules] + [_row(r, max_text) for r in facts[:n]]
+            if rows:
+                out += [f"  {title}:"] + rows
+        hidden = n_facts - sum(take)
+        if hidden:
+            out.append(f"  ({hidden} fact{'s' if hidden > 1 else ''} not shown: python3 .devmode/memory.py list)")
+        return out
+
+    def fits(lines):
+        return max_chars is None or len("\n".join(lines)) <= max_chars
+
+    every = [r for _, rs, _ in scopes for r in rs]
+    room = max(0, limit - 1 - len(scopes) - len(every))
+    share = room // len(scopes)
+    take = [min(len(facts), share) for _, _, facts in scopes]
+    for i, (_, _, facts) in enumerate(scopes):  # hand the leftover room to whoever can use it
+        take[i] = min(len(facts), take[i] + room - sum(take))
+    rules = {r["id"] for r in every}
+    while sum(take) and not fits(render(rules, take)):
+        take[take.index(max(take))] -= 1
+    if fits(render(rules, take)):
+        return render(rules, take)
+    # Too many rules for the host: the newest that fit, whole. The empty block already carries both notices.
+    left = max_chars - len("\n".join(render(set(), take))) - sum(len(title) + 4 for title, _, _ in scopes)
+    rules = set()
+    for r in newest(every):
+        size = len(_row(r)) + 1
+        if size <= left:
+            rules.add(r["id"])
+            left -= size
+    return render(rules, take)
 
 
 # ---------------------------------------------------------------- shell
@@ -315,7 +352,8 @@ def cmd_forget(a):
 
 def cmd_prime(a):
     try:
-        lines = prime_lines(_live("global", a.root), _live("project", a.root), limit=a.limit)
+        lines = prime_lines(_live("global", a.root), _live("project", a.root), limit=a.limit,
+                            max_chars=a.max_chars)
     except Exception:
         return 0  # a memory hint must never block a session
     if lines:
@@ -349,6 +387,7 @@ def main(argv=None):
     common(sp)
     sp = sub.add_parser("prime")
     sp.add_argument("--limit", type=int, default=12)
+    sp.add_argument("--max-chars", type=int)
     common(sp)
     a = p.parse_args(argv)
     a.root = os.path.abspath(a.root)

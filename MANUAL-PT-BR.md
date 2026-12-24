@@ -410,7 +410,9 @@ relativos para todas. A configuração Claude continua intacta.
 > fase, score, track ativo, próxima ação) lido do `.devmode/scorecard.json`:
 > read-only, fail-open. Assim uma sessão nova **continua de onde o loop parou**
 > em vez de começar do zero (padrão do `notque/claude-code-starter-kit`, MIT).
-> O mesmo hook injeta até 8 linhas de **memória**: o que o orquestrador
+> O mesmo hook mostra a **memória**, com todas as decisões, correções e
+> preferências inteiras e depois os fatos que couberem (acima do limite de tamanho
+> do host, ele diz quantas regras faltam e como ler): o que o orquestrador
 > registrou sobre você (`~/.devmode/memories.jsonl`) e sobre o projeto
 > (`.beads/memories.jsonl`, criado pelo instalador, espelhado no `bd remember`
 > quando o Beads está ativo).
