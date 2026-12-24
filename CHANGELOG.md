@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (2026-12-23): memory on by default, stricter gates
 
-Not yet tagged. Newest first.
+Every session starts with what the project remembers, install and update stop
+overwriting your files, and the guard sees more real risks with fewer false
+alarms. Newest change first.
+
+**What you will notice after `update.sh`:**
+
+- The memory hook is on for Claude Code. Keep it off with
+  `install.sh --no-session-hook`.
+- With the guardrails on, more commands ask or are refused: reading a secret file
+  from a script or with `source`, editing the guard's own files, and `sudo` or a
+  force push in more spellings (`/usr/bin/sudo`, `git push -uf`).
+- On Codex, approving a denied action now takes the short id it shows:
+  `DEVMODE-GUARDRAIL-OK <id>`.
+- A skill you edited, or one that changed in this release, leaves a copy in
+  `.devmode/backups/`.
 
 ### Memory and secret reads (2026-12-23)
 
