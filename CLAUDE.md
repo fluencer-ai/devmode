@@ -110,7 +110,8 @@ Skills that were fused in v2 live on as sibling files inside the surviving folde
 - **Memory:** `scripts/memory.py` keeps what the orchestrator learns in
   append-only `.beads/memories.jsonl` (project, created by the installer and
   mirrored to `bd remember` when Beads is live) and `~/.devmode/memories.jsonl`
-  (the person, every project). The SessionStart hook primes at most 8 lines.
+  (the person, every project). The SessionStart hook shows every
+  decision, correction and preference, then the facts that fit.
 - **Codex:** projects get only the `devmode` launcher in `.agents/skills`; pass
   `--codex-full` to the installer to link every leaf.
 

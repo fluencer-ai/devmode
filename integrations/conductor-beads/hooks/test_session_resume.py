@@ -242,15 +242,29 @@ class MemoryPrimeTest(unittest.TestCase):
         self.assertIn("Reply in PT-BR", out.stdout)
         self.assertNotIn("Warm resume", out.stdout)
 
-    def test_memory_is_capped(self):
-        for i in range(20):
-            subprocess.run([sys.executable, os.path.join(self.root, ".devmode", "memory.py"), "add",
-                            f"fact number {i}", "--root", self.root], env=self.env, check=True,
-                           capture_output=True)
-        out = self.hook().stdout.splitlines()
-        start = next(i for i, ln in enumerate(out) if "[devmode] Memory" in ln)
-        self.assertEqual(len(out[start:]), 8)  # 8 lines in all, headers included
-        self.assertEqual(sum(ln.strip().startswith("- [") for ln in out), 6)
+    def _write(self, kind, texts):
+        os.makedirs(os.path.join(self.root, ".beads"), exist_ok=True)
+        with open(os.path.join(self.root, ".beads", "memories.jsonl"), "a", encoding="utf-8") as fh:
+            for i, text in enumerate(texts):
+                fh.write(json.dumps({"v": 1, "id": f"m-{kind}{i}", "ts": f"2026-11-01T00:00:{i:02d}Z",
+                                     "scope": "project", "kind": kind, "text": text}) + "\n")
+
+    def test_every_rule_is_shown_and_the_facts_left_out_are_counted(self):
+        self._write("decision", [f"decision number {i} " + "z" * 200 for i in range(20)])
+        self._write("fact", [f"fact number {i}" for i in range(7)])
+        out = self.hook().stdout
+        self.assertEqual(20, out.count("[decision] decision number"))
+        self.assertIn("7 facts not shown", out)
+
+    def test_the_whole_hook_output_fits_what_claude_code_accepts(self):
+        with open(os.path.join(self.root, ".devmode", "scorecard.json"), "w") as fh:
+            json.dump([{"phase": "Review", "summary": "s" * 3000}], fh)
+        self._write("decision", [f"decision number {i} " + "z" * 500 for i in range(50)])
+        out = self.hook().stdout
+        self.assertLessEqual(len(out), 10000)  # past this Claude Code hands over a 2,000-character preview
+        self.assertIn("Warm resume", out)
+        self.assertIn("decision number 49 ", out)
+        self.assertRegex(out, r"\d+ more rules .*memory\.py prime")
 
     def test_never_runs_a_foreign_memory_py(self):
         marker = os.path.join(self.root, "ran")
