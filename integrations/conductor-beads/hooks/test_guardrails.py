@@ -496,7 +496,10 @@ class GuardrailTest(unittest.TestCase):
                     "out=$(./build.sh)", 'out="$(bash ./build.sh 2>&1)"', 'out="$($\'\\x62uild.sh\')"',
                     "$'\\x62uild.sh'", "./b\\uild.sh", "'buil'd.sh", "eval ./build.sh", 'eval "./build.sh"',
                     "echo `./build.sh`", "out=`./build.sh --prod`", 'echo "it\'s `bash build.sh`"',
-                    "echo 'a' `./build.sh`"):
+                    "echo 'a' `./build.sh`", "cat build.sh | bash", "cd app && cat ./build.sh | sh -s -- --prod",
+                    "cat build.sh |\nbash -x", "timeout -s KILL 600 ./build.sh", "timeout -k 5 60 ./build.sh",
+                    "env -u FOO ./build.sh", "env -C app A=1 ./build.sh", "exec -a x ./build.sh",
+                    "ls | xargs -I {} ./build.sh {}", "caffeinate -t 60 ./build.sh"):
             decision, reason = bash(cmd)
             self.assertEqual(decision, "ask", cmd)
             self.assertIn("R09", reason, cmd)
@@ -510,7 +513,9 @@ class GuardrailTest(unittest.TestCase):
                     "SCRIPT=./build.sh cat README.md", "S=./build.sh", "env --chdir=./build.sh echo ok",
                     "env S=./build.sh make", 'git commit -m "document \\`./build.sh\\`"', "echo `cat build.sh`",
                     "gh pr create --body \"$(cat <<'EOF'\nit's `./build.sh`\nEOF\n)\"", "eval cat build.sh",
-                    'echo "`date` ./build.sh `date`"'):
+                    'echo "`date` ./build.sh `date`"', "cat build.sh | grep bash", "cat build.sh | bash -n",
+                    "cat build.sh || bash", "cat build.sh; bash", "cat build.sh | bash test.sh", "cat a.sh | bash",
+                    "env -u FOO cat build.sh", "timeout -s KILL 5 cat build.sh", "env -C build.sh ls"):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
 
     def test_a_refused_command_stays_refused_next_to_build_sh(self):

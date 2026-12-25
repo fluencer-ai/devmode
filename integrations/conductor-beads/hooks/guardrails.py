@@ -586,6 +586,12 @@ _BUILD_SCRIPT = "build.sh"
 _NOT_A_PROGRAM = re.compile(r"-.*|\w+=.*|\d+(\.\d+)?[smhd]?", re.S)  # after a wrapper: a flag, A=1, the 5 of `nice -n 5`
 
 
+# Options of those wrappers whose value is the next word (`timeout -s KILL 600 ./build.sh`).
+_WRAPPER_VALUE_OPTS = {"timeout": {"-s", "-k", "--signal", "--kill-after"}, "env": {"-u", "-C", "--unset", "--chdir"},
+                       "exec": {"-a"}, "nice": {"-n", "--adjustment"}, "caffeinate": {"-t", "-w"},
+                       "xargs": {"-I", "-J", "-n", "-L", "-P", "-s", "-E", "-d", "-a", "-R"}}
+
+
 def _shell_script(args) -> str:
     """The script a shell runs with these arguments (`-x build.sh`, `-o pipefail build.sh`, `-c ./build.sh`,
     `< build.sh`), or "" when `-n` only checks its syntax."""
@@ -605,9 +611,13 @@ def _shell_script(args) -> str:
 def _runs_build_from(w, start: int):
     """(runs, last word read) for the command that starts at w[start]: whether it runs build.sh as its
     program, through a shell or `source`, alone or behind a prefix or a wrapper."""
-    wrapped = False
+    wrapped = skip = False
+    value_opts = ()
     for i in range(start, len(w)):
         t, name = w[i], _name(w[i])
+        if skip or t in value_opts:
+            skip = not skip  # the option, then its value
+            continue
         if re.match(r"^\w+=", t) or wrapped and _NOT_A_PROGRAM.fullmatch(t):
             continue  # `S=./build.sh` and `--chdir=./build.sh` name the file
         if name == _BUILD_SCRIPT and not t.endswith("/"):
@@ -620,8 +630,24 @@ def _runs_build_from(w, start: int):
             return False, i
         if not (name in _WRAPPERS or name == "eval" or t in _PREFIX):
             return False, i
-        wrapped = True
+        wrapped, value_opts = True, _WRAPPER_VALUE_OPTS.get(name, ())
     return False, len(w)
+
+
+def _pipes_build_script(text: str) -> bool:
+    """`cat build.sh | bash`: a shell with no script of its own runs what `cat` prints."""
+    before, cur, sep = [], [], ""
+    for t in _words(text) + [";"]:
+        if not (t and set(t) <= _SEP):
+            cur.append(t)
+            continue
+        if cur and before and sep[0] == "|" and sep[:2] != "||" and _name(cur[0]) in _SHELLS - {"su"} \
+                and _name(before[0]) == "cat" and any(_name(a) == _BUILD_SCRIPT for a in before[1:]):
+            args = cur[1:]
+            if "-s" in args or _shell_script(args + ["stdin"]) == "stdin":  # no script named, and not `-n`
+                return True
+        before, cur, sep = cur, [], t
+    return False
 
 
 def _backticked(text: str):
@@ -645,6 +671,8 @@ def _backticked(text: str):
 def runs_build_script(cmd: str, nested: bool = False) -> bool:
     """True when a simple command runs a file named build.sh, by any path. Naming it (`cat build.sh`,
     `git add build.sh`, a commit message) does not run it."""
+    if any(_pipes_build_script(text) for text in _readings(cmd)):
+        return True
     for w in _segments(cmd):
         read = -1
         for start in [0] + [i + 1 for i, t in enumerate(w) if t in _EXEC_FLAGS]:
