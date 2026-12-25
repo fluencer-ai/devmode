@@ -581,6 +581,64 @@ def force_pushes(cmd: str) -> bool:
     return False
 
 
+# --- R09: running a project's build.sh, which may replace an installed app.
+_BUILD_SCRIPT = "build.sh"
+_NOT_A_PROGRAM = re.compile(r"-.*|\w+=.*|\d+(\.\d+)?[smhd]?", re.S)  # after a wrapper: a flag, A=1, the 5 of `nice -n 5`
+
+
+def _shell_script(args) -> str:
+    """The script a shell runs with these arguments (`-x build.sh`, `-o pipefail build.sh`, `-c ./build.sh`,
+    `< build.sh`), or "" when `-n` only checks its syntax."""
+    skip = False
+    for a in args:
+        if skip or a in ("--", "<"):
+            skip = False
+        elif re.fullmatch(r"[-+][A-Za-z]+", a):
+            if "n" in a and a[0] == "-":
+                return ""
+            skip = a[-1] in "oO"  # `-o pipefail`: the next word is its value
+        elif not a.startswith("--"):
+            return a
+    return ""
+
+
+def _runs_build_from(w, start: int):
+    """(runs, last word read) for the command that starts at w[start]: whether it runs build.sh as its
+    program, through a shell or `source`, alone or behind a prefix or a wrapper."""
+    wrapped = False
+    for i in range(start, len(w)):
+        t, name = w[i], _name(w[i])
+        if name == _BUILD_SCRIPT and not t.endswith("/"):
+            return True, i
+        if name in _SHELLS - {"su"}:
+            return _name(_shell_script(w[i + 1:])) == _BUILD_SCRIPT, i
+        if t in ("source", "."):
+            return _name("".join(w[i + 1:i + 2])) == _BUILD_SCRIPT, i
+        if name in ("command", "builtin") and w[i + 1:i + 2] in (["-v"], ["-V"]):
+            return False, i
+        if name in _WRAPPERS or t in _PREFIX:
+            wrapped = True
+        elif not (re.match(r"^\w+=", t) or wrapped and _NOT_A_PROGRAM.fullmatch(t)):
+            return False, i
+    return False, len(w)
+
+
+def runs_build_script(cmd: str, nested: bool = False) -> bool:
+    """True when a simple command runs a file named build.sh, by any path. Naming it (`cat build.sh`,
+    `git add build.sh`, a commit message) does not run it."""
+    for w in _segments(cmd):
+        read = -1
+        for start in [0] + [i + 1 for i, t in enumerate(w) if t in _EXEC_FLAGS]:
+            if start > read:  # an earlier start already read past it: keeps a long run of `-exec` linear
+                runs, read = _runs_build_from(w, start)
+                if runs:
+                    return True
+        if not nested and any(_BUILD_SCRIPT in part and runs_build_script(part, True)
+                              for t in w for part in t.split("$(")[1:]):  # `out="$(./build.sh)"`
+            return True
+    return False
+
+
 # --- S9: the guard's own wiring, and files a shell command writes.
 _WIRING_FILES = {"guardrails.py", "verify_gate.py", "devmode_phase_gate.py", "codex_hooks.py"}
 _WIRING_DIRS = ("/.claude/hooks/", "/.codex/hooks/", "/.devmode/cache/gates/")
@@ -758,6 +816,8 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
             return "ask", "R08: changes the guard's own wiring (hook settings, gate scripts or gate state); confirm"
         if any(secret_path(path) or "/.ssh/" in _norm(path) for _, path in writes):
             return "ask", "R07: writes a possible secret file from the shell; confirm"
+        if _BUILD_SCRIPT in cmd and runs_build_script(cmd):
+            return "ask", "R09: runs the project's build.sh, which may replace an installed app; confirm"
         return "allow", ""
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         path = str(tool_input.get("file_path") or tool_input.get("path") or "").lower()
