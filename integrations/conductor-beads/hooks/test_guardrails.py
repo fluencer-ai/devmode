@@ -483,6 +483,44 @@ class GuardrailTest(unittest.TestCase):
         self.assertEqual(_ansi_c("$'\\cA\\c?\\ca\\c[\\c\\\\x'"), "'\x01\x7f\x01\x1b\x1cx'")
         self.assertEqual(_ansi_c("$'ab\\c'"), "'ab\\c'")
 
+    # R09: a project's build.sh can replace an installed app, so running it asks, however it is started
+    def test_running_build_sh_asks(self):
+        for cmd in ("./build.sh", "./build.sh --prod", "build.sh", "bash build.sh", "sh ./build.sh", "zsh build.sh",
+                    "/Users/me/app/build.sh", "bash /Users/me/app/build.sh", '"$PWD/build.sh"', "~/app/build.sh",
+                    "cd app && ./build.sh", "npm ci; ./build.sh | tee log", "(cd app; ./build.sh)", "echo a\n./build.sh",
+                    "./build.sh>log 2>&1", "nohup ./build.sh &", "if ./build.sh; then echo ok; fi", "$'./build.sh'",
+                    "bash -x build.sh", "bash -euo pipefail ./build.sh", "bash -- build.sh", "bash < build.sh",
+                    "source build.sh", ". ./build.sh", "A=1 ./build.sh", "env A=1 ./build.sh", "exec ./build.sh",
+                    "nice -n 5 ./build.sh", "timeout 600 bash ./build.sh", "caffeinate -i ./build.sh", "time -p ./build.sh",
+                    "bash -c ./build.sh", "bash -lc 'cd app && ./build.sh --prod'", "find . -name app -exec ./build.sh {} +",
+                    "out=$(./build.sh)", 'out="$(bash ./build.sh 2>&1)"', 'out="$($\'\\x62uild.sh\')"',
+                    "$'\\x62uild.sh'", "./b\\uild.sh", "'buil'd.sh", "eval ./build.sh", 'eval "./build.sh"',
+                    "echo `./build.sh`", "out=`./build.sh --prod`", 'echo "it\'s `bash build.sh`"',
+                    "echo 'a' `./build.sh`", "cat build.sh | bash", "cd app && cat ./build.sh | sh -s -- --prod",
+                    "cat build.sh |\nbash -x", "timeout -s KILL 600 ./build.sh", "timeout -k 5 60 ./build.sh",
+                    "env -u FOO ./build.sh", "env -C app A=1 ./build.sh", "exec -a x ./build.sh",
+                    "ls | xargs -I {} ./build.sh {}", "caffeinate -t 60 ./build.sh"):
+            decision, reason = bash(cmd)
+            self.assertEqual(decision, "ask", cmd)
+            self.assertIn("R09", reason, cmd)
+
+    def test_naming_build_sh_or_running_another_script_does_not_ask(self):
+        for cmd in ("cat build.sh", "ls -l ./build.sh", "git add build.sh", "chmod +x build.sh", "bash -n build.sh",
+                    "shellcheck build.sh", "time cat build.sh", "command -v build.sh", "grep -n foo build.sh",
+                    "git commit -m 'document `./build.sh`'", "echo 'run ./build.sh'", "cat > notes <<EOF\n./build.sh\nEOF",
+                    "bash test.sh build.sh", "./docker-build.sh", "./build.sh.bak", "./build.shx", "bash prebuild.sh",
+                    "npm run build", "make build", "python3 build.py", "./build", "./install.sh", "ls build.sh/",
+                    "SCRIPT=./build.sh cat README.md", "S=./build.sh", "env --chdir=./build.sh echo ok",
+                    "env S=./build.sh make", 'git commit -m "document \\`./build.sh\\`"', "echo `cat build.sh`",
+                    "gh pr create --body \"$(cat <<'EOF'\nit's `./build.sh`\nEOF\n)\"", "eval cat build.sh",
+                    'echo "`date` ./build.sh `date`"', "cat build.sh | grep bash", "cat build.sh | bash -n",
+                    "cat build.sh || bash", "cat build.sh; bash", "cat build.sh | bash test.sh", "cat a.sh | bash",
+                    "env -u FOO cat build.sh", "timeout -s KILL 5 cat build.sh", "env -C build.sh ls"):
+            self.assertEqual(bash(cmd)[0], "allow", cmd)
+
+    def test_a_refused_command_stays_refused_next_to_build_sh(self):
+        self.assertEqual(bash("./build.sh && sudo ls")[0], "deny")
+
     # allow (the common case stays frictionless)
     def test_normal_bash_allowed(self):
         self.assertEqual(bash("git status")[0], "allow")

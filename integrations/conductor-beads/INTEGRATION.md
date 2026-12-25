@@ -179,7 +179,7 @@ agent intends.
   - **deny**: `sudo`, force-push, `--no-verify`/hook bypass, `rm -rf /`~`*`,
     writes to `.git/`, `.env*`, `.ssh/`, `*.pem`, credentials/secrets.
   - **ask** (user confirms): `git reset --hard` / `clean -f` / `checkout .`,
-    scoped `rm -rf`, reading a likely secret file.
+    scoped `rm -rf`, reading a likely secret file, running a `build.sh` (R09).
   - **allow** (silent), everything else; the common case stays frictionless.
 - **devmode-built, devmode-shaped:** the hook is a **pure functional core**
   (`evaluate(tool, input) -> decision`, tested in `hooks/test_guardrails.py`) +

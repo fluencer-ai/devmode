@@ -428,7 +428,7 @@ out with `--no-session-hook`) and joins Codex with the gates:
 
 | Hook | Event | What it does |
 |---|---|---|
-| [`guardrails.py`](integrations/conductor-beads/hooks/guardrails.py) | PreToolUse | **Blocks** `sudo`, force-push, `--no-verify`, `rm -rf` at root, writes to `.env`/`.git`/secrets; **asks** on `reset --hard`, scoped `rm -rf`, secret reads |
+| [`guardrails.py`](integrations/conductor-beads/hooks/guardrails.py) | PreToolUse | **Blocks** `sudo`, force-push, `--no-verify`, `rm -rf` at root, writes to `.env`/`.git`/secrets; **asks** on `reset --hard`, scoped `rm -rf`, secret reads, running a `build.sh` |
 | [`verify_gate.py`](integrations/conductor-beads/hooks/verify_gate.py) | Stop | Blocks ending a turn after a `docker build`, a `docker compose` build/up/restart/down, a `.env` write or a project `risky` pattern from `.devmode/verify-gate.json` **with no fresh end-to-end check after it**: `verification-before-completion`, enforced |
 | [`devmode_phase_gate.py`](integrations/conductor-beads/hooks/devmode_phase_gate.py) | Stop | Enforces the ceremony: auto-refreshes the dashboard from the scorecard and blocks a full `/devmode` turn that bypassed the orchestrator |
 | [`session_resume.py`](integrations/conductor-beads/hooks/session_resume.py) | SessionStart | Injects a **warm-resume** hint (last phase, score, active track, next action) from `.devmode/scorecard.json`: read-only, fail-open (a fresh session starts where the loop left off) |
@@ -436,7 +436,8 @@ out with `--no-session-hook`) and joins Codex with the gates:
 Conscious overrides exist (`VERIFY-OK: <reason>` / `DEVMODE-OK: <reason>`): the
 gates force the *decision* to skip to be explicit, never silent.
 
-The verify gate knows only generic risky actions (`docker build`, `docker compose
+`guardrails.py` asks before a `build.sh` runs. The verify gate is separate: it
+checks what was done after a command. It knows only generic risky actions (`docker build`, `docker compose
 up|restart|down`, `.env` writes). A project adds its own in
 `.devmode/verify-gate.json`, on top of the built-in lists:
 
