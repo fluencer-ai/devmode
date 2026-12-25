@@ -8,8 +8,9 @@
   `timeout 600 ./build.sh`, `bash -c "cd app && ./build.sh"`. Naming the file
   (`cat build.sh`, `git add build.sh`, `bash -n build.sh`) does not ask, and no
   other script is included. On Codex the ask is a deny that you lift with
-  `DEVMODE-GUARDRAIL-OK <id>`. Not seen: `ssh host ./build.sh` with no quotes, a
-  heredoc fed to a shell, and a line that follows a trailing `# comment`.
+  `DEVMODE-GUARDRAIL-OK <id>`. Not seen: `ssh host ./build.sh` with or without
+  quotes (`ssh host "cd app && ./build.sh"` is), a heredoc body, and a line that
+  follows a trailing `# comment`.
 
 ## 2.1.0 (2026-12-23): memory on by default, stricter gates
 

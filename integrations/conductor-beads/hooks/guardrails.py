@@ -608,6 +608,8 @@ def _runs_build_from(w, start: int):
     wrapped = False
     for i in range(start, len(w)):
         t, name = w[i], _name(w[i])
+        if re.match(r"^\w+=", t) or wrapped and _NOT_A_PROGRAM.fullmatch(t):
+            continue  # `S=./build.sh` and `--chdir=./build.sh` name the file
         if name == _BUILD_SCRIPT and not t.endswith("/"):
             return True, i
         if name in _SHELLS - {"su"}:
@@ -616,11 +618,28 @@ def _runs_build_from(w, start: int):
             return _name("".join(w[i + 1:i + 2])) == _BUILD_SCRIPT, i
         if name in ("command", "builtin") and w[i + 1:i + 2] in (["-v"], ["-V"]):
             return False, i
-        if name in _WRAPPERS or t in _PREFIX:
-            wrapped = True
-        elif not (re.match(r"^\w+=", t) or wrapped and _NOT_A_PROGRAM.fullmatch(t)):
+        if not (name in _WRAPPERS or name == "eval" or t in _PREFIX):
             return False, i
+        wrapped = True
     return False, len(w)
+
+
+def _backticked(text: str):
+    """Each command between backticks that the shell runs: not in single quotes, not escaped."""
+    single = double = False
+    start = None
+    for m in re.finditer(r"""\\.|['"`]""", text, re.S):
+        t = m.group(0)
+        if single:
+            single = not t.endswith("'")  # a backslash is plain text here, so `\'` closes too
+        elif t == "'":
+            single = not double
+        elif t == '"':
+            double = not double
+        elif t == "`":
+            if start is not None:
+                yield text[start:m.start()]
+            start = m.end() if start is None else None
 
 
 def runs_build_script(cmd: str, nested: bool = False) -> bool:
@@ -633,10 +652,10 @@ def runs_build_script(cmd: str, nested: bool = False) -> bool:
                 runs, read = _runs_build_from(w, start)
                 if runs:
                     return True
-        if not nested and any(_BUILD_SCRIPT in part and runs_build_script(part, True)
-                              for t in w for part in t.split("$(")[1:]):  # `out="$(./build.sh)"`
-            return True
-    return False
+        if not nested and any(runs_build_script(part, True) for t in w for part in t.split("$(")[1:]):
+            return True  # `out="$(./build.sh)"`
+    return not nested and any(runs_build_script(part, True) for text in _readings(cmd)
+                              for part in _backticked(_drop_heredocs(text, "<<TEXT ")))
 
 
 # --- S9: the guard's own wiring, and files a shell command writes.
@@ -816,7 +835,7 @@ def evaluate(tool_name: str, tool_input: dict) -> Tuple[str, str]:
             return "ask", "R08: changes the guard's own wiring (hook settings, gate scripts or gate state); confirm"
         if any(secret_path(path) or "/.ssh/" in _norm(path) for _, path in writes):
             return "ask", "R07: writes a possible secret file from the shell; confirm"
-        if _BUILD_SCRIPT in cmd and runs_build_script(cmd):
+        if runs_build_script(cmd):
             return "ask", "R09: runs the project's build.sh, which may replace an installed app; confirm"
         return "allow", ""
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):

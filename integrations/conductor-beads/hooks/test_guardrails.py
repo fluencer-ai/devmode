@@ -493,7 +493,10 @@ class GuardrailTest(unittest.TestCase):
                     "source build.sh", ". ./build.sh", "A=1 ./build.sh", "env A=1 ./build.sh", "exec ./build.sh",
                     "nice -n 5 ./build.sh", "timeout 600 bash ./build.sh", "caffeinate -i ./build.sh", "time -p ./build.sh",
                     "bash -c ./build.sh", "bash -lc 'cd app && ./build.sh --prod'", "find . -name app -exec ./build.sh {} +",
-                    "out=$(./build.sh)", 'out="$(bash ./build.sh 2>&1)"'):
+                    "out=$(./build.sh)", 'out="$(bash ./build.sh 2>&1)"', 'out="$($\'\\x62uild.sh\')"',
+                    "$'\\x62uild.sh'", "./b\\uild.sh", "'buil'd.sh", "eval ./build.sh", 'eval "./build.sh"',
+                    "echo `./build.sh`", "out=`./build.sh --prod`", 'echo "it\'s `bash build.sh`"',
+                    "echo 'a' `./build.sh`"):
             decision, reason = bash(cmd)
             self.assertEqual(decision, "ask", cmd)
             self.assertIn("R09", reason, cmd)
@@ -503,7 +506,11 @@ class GuardrailTest(unittest.TestCase):
                     "shellcheck build.sh", "time cat build.sh", "command -v build.sh", "grep -n foo build.sh",
                     "git commit -m 'document `./build.sh`'", "echo 'run ./build.sh'", "cat > notes <<EOF\n./build.sh\nEOF",
                     "bash test.sh build.sh", "./docker-build.sh", "./build.sh.bak", "./build.shx", "bash prebuild.sh",
-                    "npm run build", "make build", "python3 build.py", "./build", "./install.sh", "ls build.sh/"):
+                    "npm run build", "make build", "python3 build.py", "./build", "./install.sh", "ls build.sh/",
+                    "SCRIPT=./build.sh cat README.md", "S=./build.sh", "env --chdir=./build.sh echo ok",
+                    "env S=./build.sh make", 'git commit -m "document \\`./build.sh\\`"', "echo `cat build.sh`",
+                    "gh pr create --body \"$(cat <<'EOF'\nit's `./build.sh`\nEOF\n)\"", "eval cat build.sh",
+                    'echo "`date` ./build.sh `date`"'):
             self.assertEqual(bash(cmd)[0], "allow", cmd)
 
     def test_a_refused_command_stays_refused_next_to_build_sh(self):
